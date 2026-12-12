@@ -13,6 +13,7 @@ from test_bot_issues import make_bot
 from tty7bot import state, worker
 from tty7bot.ext import ExtError
 
+PROMPT = "Lee .tty7-tareas/tarea.md y cumple la tarea."
 ISSUE = {"number": 7, "title": "Arreglar el login", "body": "Falla con tildes", "url": "https://gh/x/7"}
 
 
@@ -26,7 +27,7 @@ class StartTest(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         subprocess.run(["git", "init", "-q", str(self.repo)], check=True)
-        self.wt = self.tmp / "wt"
+        self.wt = self.tmp / "wt dir"
         self.wt.mkdir()
         self.common = str(self.repo / ".git")
         self.bot = make_bot(name="deps", repo=self.repo)
@@ -71,7 +72,7 @@ class StartTest(unittest.TestCase):
                                          "--worktree", str(self.wt), "--branch", "bot/deps/7"])
         self.assertEqual(ext.calls[9], ["tty7-run", "set", "run-9", "deps", "--status", "trabajando"])
         send = ext.calls[10]
-        self.assertTrue(send[3].startswith(f"cd {self.wt} && claude-david"))
+        self.assertTrue(send[3].startswith(f"cd '{self.wt}' && claude-david"))
         self.assertEqual(send[-1], "--enter")
         tarea = (self.wt / ".tty7-tareas" / "tarea.md").read_text()
         for s in ("Arreglar el login", "https://gh/x/7", "tty7-done"):
@@ -90,16 +91,15 @@ class StartTest(unittest.TestCase):
     def test_claude_argv_comment_blocks_commit(self):
         bot = make_bot(autonomy="comment", permission_mode="acceptEdits", allowed_tools=("Read", "Bash(ls:*)"))
         self.assertEqual(worker.claude_argv(bot), [
-            "claude-david", "--permission-mode", "acceptEdits",
+            "claude-david", PROMPT, "--permission-mode", "acceptEdits",
             "--allowedTools", "Read", "Bash(ls:*)",
-            "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)", "Bash(git commit:*)",
-            "Lee .tty7-tareas/tarea.md y cumple la tarea."])
+            "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)", "Bash(git commit:*)"])
 
     def test_claude_argv_pr(self):
         argv = worker.claude_argv(make_bot(autonomy="pr"))
         self.assertEqual(argv, [
-            "claude-david", "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)",
-            "Lee .tty7-tareas/tarea.md y cumple la tarea."])
+            "claude-david", PROMPT, "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)"])
+        self.assertEqual(argv[1], PROMPT)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("-p", argv)
 
@@ -117,6 +117,17 @@ class StartTest(unittest.TestCase):
             worker.start(self.bot, ext, issue=ISSUE)
         self.assertTrue(any(c[:3] == ["tty7", "worktree", "rm"] and "--close-panes" in c for c in ext.calls))
         self.assertIn(["tty7-trust", "--remove", str(self.wt)], ext.calls)
+        self.assertEqual(state.load("deps")["taken"], {})
+
+    def test_oserror_is_wrapped_after_cleanup(self):
+        ext = self.ext()
+        blocker = self.tmp / "file"
+        blocker.write_text("x")
+        ext.responses[3] = (["tty7", "worktree", "new"], json.dumps({"path": str(blocker / "sub"), "pane": 42}))
+        with self.assertRaises(ExtError) as cm:
+            worker.start(self.bot, ext, issue=ISSUE)
+        self.assertIsInstance(cm.exception.__cause__, OSError)
+        self.assertTrue(any(c[:3] == ["tty7", "worktree", "rm"] for c in ext.calls))
         self.assertEqual(state.load("deps")["taken"], {})
 
     def test_workspace_created_once(self):

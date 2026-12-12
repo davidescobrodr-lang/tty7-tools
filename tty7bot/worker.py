@@ -59,7 +59,8 @@ def task_text(bot: BotDef, issue: dict | None, task: str | None) -> str:
 
 
 def claude_argv(bot: BotDef) -> list[str]:
-    argv = ["claude-david"]
+    # El prompt va primero: --allowedTools y --disallowedTools son variádicas y se lo tragarían.
+    argv = ["claude-david", PROMPT]
     if bot.permission_mode:
         argv += ["--permission-mode", bot.permission_mode]
     if bot.allowed_tools:
@@ -67,7 +68,7 @@ def claude_argv(bot: BotDef) -> list[str]:
     denied = ["Bash(git push:*)", "Bash(gh:*)"]
     if bot.autonomy == "comment":
         denied.append("Bash(git commit:*)")
-    argv += ["--disallowedTools", *denied, PROMPT]
+    argv += ["--disallowedTools", *denied]
     return argv
 
 
@@ -108,9 +109,9 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
     try:
         tareas = Path(path) / ".tty7-tareas"
         tareas.mkdir(parents=True, exist_ok=True)
-        (tareas / "tarea.md").write_text(task_text(bot, issue, task))
+        (tareas / "tarea.md").write_text(task_text(bot, issue, task), encoding="utf-8")
         head = ext.run(["git", "-C", path, "rev-parse", "HEAD"]).strip()
-        (tareas / "base").write_text(head + "\n")
+        (tareas / "base").write_text(head + "\n", encoding="utf-8")
         _add_exclude(bot.repo, ext)
         ext.run(["tty7-trust", path])
         run_id = ext.run(["tty7-run", "new", f"{bot.name}: {objective}"]).strip()
@@ -118,7 +119,7 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
                  "--worktree", path, "--branch", branch])
         ext.run(["tty7-run", "set", run_id, bot.name, "--status", "trabajando"])
         ext.run(["tty7", "send", f"%{pane}",
-                 f"cd {path} && {shlex.join(claude_argv(bot))}", "--enter"])
+                 f"cd {shlex.quote(path)} && {shlex.join(claude_argv(bot))}", "--enter"])
     except (ExtError, OSError) as e:
         state.log(bot.name, f"arranque fallido en {branch}: {e}")
         for argv in (["tty7", "worktree", "rm", wt_name, "--repo", repo, "--close-panes", "--json"],
@@ -127,7 +128,9 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
                 ext.run(argv)
             except ExtError as e2:
                 state.log(bot.name, f"limpieza fallida ({' '.join(argv[:3])}): {e2}")
-        raise
+        if isinstance(e, ExtError):
+            raise
+        raise ExtError(["tty7-bot", "start"], None, str(e)) from e
 
     now = datetime.now().astimezone().isoformat(timespec="seconds")
     record = {"run_id": run_id, "issue": issue["number"] if issue is not None else None,
