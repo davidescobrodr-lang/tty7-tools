@@ -46,11 +46,11 @@ Cada bot es un archivo `~/.config/tty7-bots/<nombre>.md` (o `$TTY7_BOTS_DIR`). E
 | `repo` | Obligatoria. Clon local (admite `~`). Debe ser un repo git. |
 | `github` | `owner/repo`. Por defecto, el remoto `origin`. |
 | `schedule` | Cron de 5 campos, hora local. Sin él, el bot solo corre con `tty7-bot run`. |
-| `issues` | Búsqueda de `gh issue list --search`. Sin ella, un disparo sin tarea no hace nada. |
+| `issues` | Búsqueda de `gh issue list --search`. Sin ella, un disparo sin tarea no hace nada y lo registra en el log del bot. |
 | `autonomy` | `comment` (por defecto), `branch`, `push` o `pr`. |
 | `max_workers` | Workers a la vez por bot (por defecto 1). El total entre todos los bots es 4. |
 | `base` | Rama de partida. Por defecto, la rama por defecto del remoto. |
-| `permission_mode` | Se pasa a `--permission-mode`. Sin él, Claude Code pide permiso. |
+| `permission_mode` | Se pasa a `--permission-mode`. Valores: `default`, `acceptEdits`, `plan`, `dontAsk` o `auto`. Otro valor (también `bypassPermissions`) marca el bot como inválido. Sin él, Claude Code pide permiso. |
 | `allowed_tools` | Lista que se pasa a `--allowedTools`. |
 | `timeout_hours` | Horas sin progreso antes de marcar la corrida `fallida` (por defecto 4). |
 
@@ -73,6 +73,10 @@ Además, el bot lanza siempre al worker con `--disallowedTools "Bash(git push:*)
 
 Lo que declara el `.md` (`permission_mode` y `allowed_tools`) corre sin preguntar. Cualquier otra cosa detiene al worker. El bot envía un aviso de escritorio una sola vez. Tú apruebas la acción en el pane, en la GUI de tty7. Un worker que espera tu respuesta no vence nunca. Un worker que terminó su turno sin `tty7-done` se trata igual.
 
+Si el worker preguntó con `tty7-ask`, respondes en el pane. Cuando el agente vuelve a trabajar y avanza, el bot cierra la pregunta con `tty7-ask --close <worktree> --answer "(respondida en el pane)"`. Si el agente desaparece con una pregunta abierta, la corrida termina como `fallida` (worker desaparecido).
+
+`claude-david` tarda en aparecer en `tty7 agents`. Durante los primeros 10 minutos, un worker que el bot todavía no vio cuenta como `trabajando`. En ese tiempo, si el pane muestra el diálogo de herramientas de navegador, el bot acepta la opción por defecto ("No, keep browser tools off") una vez. Después de verlo, o después de los 10 minutos, un worker ausente es un worker desaparecido.
+
 ### Comandos
 
 ```bash
@@ -92,7 +96,16 @@ tty7-bot uninstall-timer
 
 Con `--json`, `run` imprime un solo documento JSON.
 
-Un issue que falló queda tomado: el bot comenta el fallo y no lo repite. Para reintentarlo, ejecuta `tty7-bot run <bot> --issue N`.
+Una tarea libre y `--issue N` juntos dan el código `2`. Si el issue `N` tiene una corrida activa (`trabajando` o `pregunta`), `run --issue N` no cambia nada y sale con el código `3`.
+
+Un issue que falló queda tomado: el bot comenta el fallo y no lo repite. Para reintentarlo, ejecuta `tty7-bot run <bot> --issue N`. Si el arranque falla, el issue queda tomado como antes.
+
+El bot no arranca un worker si la rama `bot/<bot>/<issue|tarea>` ya existe en el clon local. El bot no borra nada solo. Revisa la rama y bórrala a mano con una de estas opciones:
+
+```bash
+tty7 worktree rm bot-<bot>-<N> --repo <repo>   # si el worktree sigue ahí
+git -C <repo> branch -D bot/<bot>/<N>          # si solo queda la rama
+```
 
 ### Timer
 

@@ -16,6 +16,9 @@ from tty7bot.ext import Ext, ExtError
 GLOBAL_MAX = 4
 POLL_SECONDS = 15
 TERMINAL_EVENTS = ("result", "timeout", "gone")
+# Fallos de `tty7 agents`: no responde o devuelve algo que no es el JSON esperado.
+AGENTS_ERRORS = (ExtError, ValueError, KeyError, TypeError)
+NO_SEARCH = "el bot no tiene búsqueda `issues`: no hay nada que tomar"
 sleep = time.sleep  # sustituible en tests
 
 
@@ -155,8 +158,8 @@ def _wait(bot: BotDef, run_id: str, ext: Ext, now: Callable[[], datetime]) -> di
     while True:
         try:
             agents = worker.agents_by_pane(ext)
-        except ExtError as e:
-            state.log(bot.name, f"tty7 no responde: {e}")
+        except AGENTS_ERRORS as e:
+            state.log(bot.name, f"tty7 no responde: {e!r}")
             agents = None
         with state.TickLock(blocking=True):
             data = state.load(bot.name)
@@ -170,6 +173,9 @@ def _wait(bot: BotDef, run_id: str, ext: Ext, now: Callable[[], datetime]) -> di
 
 
 def cmd_run(args, ext: Ext, now: Callable[[], datetime]) -> int:
+    if args.task and args.issue is not None:
+        _err("usa una tarea libre o --issue N, no los dos")
+        return 2
     bot = _find_bot(args.bot)
     if bot is None:
         return 2
@@ -191,10 +197,20 @@ def cmd_run(args, ext: Ext, now: Callable[[], datetime]) -> int:
                 _err(f"sin capacidad: {why}")
                 return 3
             data = state.load(bot.name)
+            key = str(args.issue)
+            previous = None
             if args.issue is not None:
-                data["taken"].pop(str(args.issue), None)
+                busy = [r["run_id"] for r in data["runs"].values()
+                        if r.get("status") in state.ACTIVE and r.get("issue") == args.issue]
+                if busy:
+                    _err(f"el issue #{args.issue} ya tiene una corrida activa ({busy[0]}): "
+                         "espera a que termine")
+                    return 3
+                previous = data["taken"].pop(key, None)
                 state.save(bot.name, data)
             elif not args.task:
+                if bot.issues is None:
+                    state.log(bot.name, f"run sin tarea: {NO_SEARCH}")
                 # La selección va dentro del bloqueo: un tick no puede tomar el mismo issue.
                 found = issues.next_issues(bot, data, ext, 1)
                 if not found:
@@ -204,7 +220,14 @@ def cmd_run(args, ext: Ext, now: Callable[[], datetime]) -> int:
                         print("no hay issues")
                     return 0
                 issue = found[0]
-            record = worker.start(bot, ext, issue=issue, task=None if issue else args.task)
+            try:
+                record = worker.start(bot, ext, issue=issue, task=None if issue else args.task)
+            except ExtError:
+                if previous is not None:  # el reintento falló: el issue sigue tomado
+                    data = state.load(bot.name)
+                    data["taken"][key] = previous
+                    state.save(bot.name, data)
+                raise
     except ExtError as e:
         _err(f"no se pudo arrancar el worker: {e}")
         return 1
@@ -253,6 +276,9 @@ def _fire(bot: BotDef, ext: Ext, now: datetime) -> None:
     except Exception as e:
         state.log(bot.name, f"no se pudo contar workers activos, no se arranca nada: {e!r}")
         return
+    if bot.issues is None:
+        state.log(bot.name, f"horario cumplido: {NO_SEARCH}")
+        return
     if free <= 0:
         state.log(bot.name, "horario cumplido pero sin capacidad")
         return
@@ -274,9 +300,9 @@ def cmd_tick(ext: Ext, now_fn: Callable[[], datetime]) -> int:
         bots = [b for b in botdef.load_all(botdef.bots_dir()) if not isinstance(b, tuple)]
         try:
             agents = worker.agents_by_pane(ext)
-        except ExtError as e:
+        except AGENTS_ERRORS as e:
             for b in bots:
-                state.log(b.name, f"tty7 no responde, tick omitido: {e}")
+                state.log(b.name, f"tty7 no responde, tick omitido: {e!r}")
             return 0
         for bot in bots:
             try:

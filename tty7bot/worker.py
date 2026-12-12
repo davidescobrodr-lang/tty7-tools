@@ -13,6 +13,10 @@ from tty7bot.ext import Ext, ExtError
 WORKSPACE = "bots"
 PROMPT = "Lee .tty7-tareas/tarea.md y cumple la tarea."
 EXCLUDE = ".tty7-tareas/"
+# claude-david tarda en aparecer en `tty7 agents`: antes de verlo, su ausencia no es "gone".
+GRACE = timedelta(minutes=10)
+BROWSER_DIALOG = "keep browser tools off"
+CLOSE_ANSWER = "(respondida en el pane)"
 
 
 def _has_workspace(ext: Ext) -> bool:
@@ -86,6 +90,21 @@ def _add_exclude(repo: Path, ext: Ext) -> None:
         exclude.write_text(current + sep + EXCLUDE + "\n")
 
 
+def _check_branch_free(repo: Path, branch: str, wt_name: str, ext: Ext) -> None:
+    """Lanza ExtError si la rama ya existe. No borra nada: la limpieza es manual."""
+    argv = ["git", "-C", str(repo), "rev-parse", "--verify", "--quiet", f"refs/heads/{branch}"]
+    try:
+        ext.run(argv)
+    except ExtError as e:
+        if e.code == 1:
+            return  # la rama no existe
+        raise
+    raise ExtError(argv, None,
+                   f"la rama {branch} ya existe en {repo} (quedó de una corrida anterior). "
+                   f"Bórrala a mano antes de reintentar: `tty7 worktree rm {wt_name} --repo {repo}` "
+                   f"o `git -C {repo} branch -D {branch}`")
+
+
 def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None = None) -> dict:
     repo = str(bot.repo)
     ext.run(["git", "-C", repo, "fetch", "origin"])
@@ -103,6 +122,7 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
         branch = f"bot/{bot.name}/{slug(task or '') or 'tarea'}"
         objective = task or ""
     wt_name = branch.replace("/", "-")
+    _check_branch_free(bot.repo, branch, wt_name, ext)
     info = ext.json(["tty7", "worktree", "new", wt_name, "--repo", repo, "--branch", branch,
                      "--from", f"origin/{base}", "--ws", WORKSPACE, "--no-setup", "--json"])
     path = str(info["path"])
@@ -186,13 +206,71 @@ def _question_id(tareas: Path, agent: dict | None) -> tuple[str, str] | None:
     return None
 
 
+def _greater(new, old) -> bool:
+    try:
+        return new is not None and old is not None and new > old
+    except TypeError:
+        return False
+
+
+def _browser_dialog(bot: BotDef, run: dict, ext: Ext) -> None:
+    """Acepta una sola vez el diálogo de herramientas de navegador del arranque."""
+    if run.get("browser_dialog"):
+        return
+    pane = f"%{run['pane']}"
+    try:
+        text = ext.run(["tty7", "capture", pane, "--plain"])
+        if BROWSER_DIALOG in text.lower():
+            ext.run(["tty7", "send", pane, "--enter"])
+            run["browser_dialog"] = True
+    except ExtError as e:
+        state.log(bot.name, f"no se pudo revisar el diálogo de navegador en {pane}: {e}")
+
+
+def _answered(bot: BotDef, run: dict, agent: dict, ext: Ext) -> str | None:
+    """Si el agente avanzó desde el aviso de la pregunta de tty7-ask, la cierra.
+
+    Devuelve None (sin avance), "closed" o "failed" (el cierre falló: cuenta
+    como progreso y el próximo poll lo reintenta sin repetir el aviso)."""
+    sig = run.get("question_sig")
+    if sig is None:
+        run["question_sig"] = {"turns": agent.get("turns"), "activity": agent.get("activity")}
+        return None
+    if agent.get("status") != "working" or not (
+            _greater(agent.get("turns"), sig.get("turns"))
+            or _greater(agent.get("activity"), sig.get("activity"))):
+        return None
+    try:
+        ext.run(["tty7-ask", "--close", run["worktree"], "--answer", CLOSE_ANSWER])
+    except ExtError as e:
+        state.log(bot.name, f"tty7-ask --close falló en {run['worktree']}: {e}")
+        return "failed"
+    return "closed"
+
+
 def poll(bot: BotDef, run: dict, agents: dict[int, dict], ext: Ext, now: datetime) -> str:
     """Mira un worker. Muta `run` sin guardarlo. Devuelve result, question, working, timeout o gone."""
     tareas = Path(run["worktree"]) / ".tty7-tareas"
     if (tareas / "resultado.json").exists():
         return "result"
     agent = agents.get(int(run["pane"]))
+    if agent is not None:
+        run["seen"] = True
+    elif not run.get("seen") and now - datetime.fromisoformat(run["started"]) < GRACE:
+        # Arranque: claude-david aún no aparece. No hay timeout ni gone.
+        _browser_dialog(bot, run, ext)
+        if _question_id(tareas, None) is None:
+            return "working"
+    else:
+        return "gone"  # desapareció tras verlo, o nunca apareció en la gracia
     found = _question_id(tareas, agent)
+    closed = None
+    if found is not None and found[1] == "ask" and agent is not None \
+            and run.get("notified_question") == found[0]:
+        closed = _answered(bot, run, agent, ext)
+        if closed is not None:
+            found = None
+            run["agent_sig"] = None  # fuerza "progreso" abajo
     if found is not None:
         qid, kind = found
         _set_status(bot, run, "pregunta", ext)
@@ -205,10 +283,12 @@ def poll(bot: BotDef, run: dict, agents: dict[int, dict], ext: Ext, now: datetim
                     if kind == "done" else "El worker espera una respuesta")
             ext.notify(bot.name, f"{what} — {where}pane %{run['pane']}")
             run["notified_question"] = qid
+            run["question_sig"] = ({"turns": agent.get("turns"), "activity": agent.get("activity")}
+                                   if agent is not None else None)
         return "question"
-    run["notified_question"] = None
-    if agent is None:
-        return "gone"
+    if closed != "failed":
+        run["notified_question"] = None
+        run["question_sig"] = None
     _set_status(bot, run, "trabajando", ext)
     sig = [agent.get("status"), agent.get("activity"), agent.get("turns")]
     if sig != run.get("agent_sig"):

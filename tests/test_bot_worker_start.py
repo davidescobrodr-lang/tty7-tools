@@ -37,6 +37,7 @@ class StartTest(unittest.TestCase):
         return FakeExt([
             (["git", "-C", r, "fetch"], ""),
             (["git", "-C", r, "symbolic-ref"], "origin/main\n"),
+            (["git", "-C", r, "rev-parse", "--verify"], ExtError(["git"], 1, "")),
             (["tty7", "ws", "ls"], json.dumps({"workspaces": [{"id": "1", "name": "bots"}]})),
             (["tty7", "worktree", "new"], json.dumps({"path": str(self.wt), "pane": 42})),
             (["git", "-C", r, "rev-parse", "--git-common-dir"], self.common + "\n"),
@@ -55,23 +56,25 @@ class StartTest(unittest.TestCase):
         worker.start(self.bot, self.ext(), issue=ISSUE)
         keys = [c[:2] if c[0] != "tty7" else c[:3] for c in ext.calls]
         self.assertEqual(keys, [
-            ["git", "-C"], ["git", "-C"], ["tty7", "ws", "ls"],
+            ["git", "-C"], ["git", "-C"], ["tty7", "ws", "ls"], ["git", "-C"],
             ["tty7", "worktree", "new"], ["git", "-C"], ["git", "-C"],
             ["tty7-trust", str(self.wt)], ["tty7-run", "new"], ["tty7-run", "add"],
             ["tty7-run", "set"], ["tty7", "send", "%42"],
         ])
         self.assertEqual(ext.calls[0][3:], ["fetch", "origin"])
-        new = ext.calls[3]
+        self.assertEqual(ext.calls[3], ["git", "-C", str(self.repo), "rev-parse", "--verify",
+                                        "--quiet", "refs/heads/bot/deps/7"])
+        new = ext.calls[4]
         self.assertEqual(new[3], "bot-deps-7")
         self.assertIn("bot/deps/7", new)
         self.assertEqual(new[new.index("--from") + 1], "origin/main")
         self.assertEqual(new[new.index("--ws") + 1], "bots")
         self.assertIn("--no-setup", new)
         self.assertNotIn("--agent", new)
-        self.assertEqual(ext.calls[8], ["tty7-run", "add", "run-9", "deps", "--pane", "%42",
+        self.assertEqual(ext.calls[9], ["tty7-run", "add", "run-9", "deps", "--pane", "%42",
                                          "--worktree", str(self.wt), "--branch", "bot/deps/7"])
-        self.assertEqual(ext.calls[9], ["tty7-run", "set", "run-9", "deps", "--status", "trabajando"])
-        send = ext.calls[10]
+        self.assertEqual(ext.calls[10], ["tty7-run", "set", "run-9", "deps", "--status", "trabajando"])
+        send = ext.calls[11]
         self.assertTrue(send[3].startswith(f"cd '{self.wt}' && claude-david"))
         self.assertEqual(send[-1], "--enter")
         tarea = (self.wt / ".tty7-tareas" / "tarea.md").read_text()
@@ -123,12 +126,26 @@ class StartTest(unittest.TestCase):
         ext = self.ext()
         blocker = self.tmp / "file"
         blocker.write_text("x")
-        ext.responses[3] = (["tty7", "worktree", "new"], json.dumps({"path": str(blocker / "sub"), "pane": 42}))
+        ext.responses[4] = (["tty7", "worktree", "new"], json.dumps({"path": str(blocker / "sub"), "pane": 42}))
         with self.assertRaises(ExtError) as cm:
             worker.start(self.bot, ext, issue=ISSUE)
         self.assertIsInstance(cm.exception.__cause__, OSError)
         self.assertTrue(any(c[:3] == ["tty7", "worktree", "rm"] for c in ext.calls))
         self.assertEqual(state.load("deps")["taken"], {})
+
+    def test_existing_branch_refuses_without_deleting(self):
+        ext = self.ext()
+        ext.responses[2] = (["git", "-C", str(self.repo), "rev-parse", "--verify"], "abc\n")
+        with self.assertRaises(ExtError) as cm:
+            worker.start(self.bot, ext, issue=ISSUE)
+        msg = str(cm.exception)
+        self.assertIn("bot/deps/7", msg)
+        self.assertIn(f"tty7 worktree rm bot-deps-7 --repo {self.repo}", msg)
+        self.assertIn(f"git -C {self.repo} branch -D bot/deps/7", msg)
+        self.assertFalse(any(c[:3] == ["tty7", "worktree", "new"] for c in ext.calls))
+        self.assertFalse(any(c[:3] == ["tty7", "worktree", "rm"] for c in ext.calls))
+        self.assertFalse(any("branch" in c and "-D" in c for c in ext.calls))
+        self.assertEqual(state.load("deps")["runs"], {})
 
     def test_workspace_created_once(self):
         ext = FakeExt([(["tty7", "ws", "ls"], json.dumps({"workspaces": [{"id": "1", "name": "otro"}]})),

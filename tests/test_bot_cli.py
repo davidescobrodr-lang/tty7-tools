@@ -242,6 +242,82 @@ class FixRound1Test(CliBase):
         self.assertNotIn("Traceback", err)
 
 
+class FinalFixTest(CliBase):
+    VIEW = (["gh", "issue", "view"], json.dumps({"number": 7, "title": "t", "body": "", "url": "u"}))
+
+    def test_issue_with_active_run_is_refused(self):
+        self.make_bot("a", max_workers=2)
+        self.assertEqual(self.call("run", "a", "--issue", "7", ext=FakeExt([self.VIEW]))[0], 0)
+        before = state.load("a")
+        code, _, err = self.call("run", "a", "--issue", "7", ext=FakeExt([self.VIEW]))
+        self.assertEqual(code, 3)
+        self.assertIn("#7", err)
+        self.assertIn("r1", err)
+        self.assertEqual(self.start.call_count, 1)
+        self.assertEqual(state.load("a"), before)
+
+    def test_issue_start_failure_restores_taken(self):
+        self.make_bot("a")
+        data = state.load("a")
+        data["taken"]["7"] = "vieja"
+        state.save("a", data)
+        self.start.side_effect = ExtError(["tty7"], 1, "boom")
+        code, _, err = self.call("run", "a", "--issue", "7", ext=FakeExt([self.VIEW]))
+        self.assertEqual(code, 1)
+        self.assertIn("boom", err)
+        self.assertEqual(state.load("a")["taken"], {"7": "vieja"})
+
+    def test_task_and_issue_together_rejected(self):
+        self.make_bot("a")
+        code, _, err = self.call("run", "a", "tarea", "--issue", "7", ext=FakeExt([self.VIEW]))
+        self.assertEqual(code, 2)
+        self.assertIn("--issue", err)
+        self.assertEqual(self.start.call_count, 0)
+
+    def test_wait_does_not_kill_fresh_worker(self):
+        self.make_bot("a")
+        replies = iter([{}, {}, {41: {"status": "working", "activity": 1, "turns": 1}}, {}])
+        events = []
+
+        def fake_finish(bot, run, ext, event):
+            events.append(event)
+            run["status"] = "fallida"
+
+        with unittest.mock.patch.object(cli.worker, "agents_by_pane", lambda ext: next(replies)), \
+                unittest.mock.patch.object(cli.publish, "finish", fake_finish):
+            code, _, _ = self.call("run", "a", "x", "--wait", ext=FakeExt([(["tty7", "capture"], "")]))
+        self.assertEqual(code, 1)
+        self.assertEqual(events, ["gone"])
+        self.assertEqual(next(replies, "agotado"), "agotado")  # gone solo tras verlo y perderlo
+
+    def test_tick_malformed_agents_reply(self):
+        self.make_bot("a")
+        self.call("run", "a", "x")
+        for reply in ("no es json", json.dumps({"agents": [{"sin_pane": 1}]}),
+                      json.dumps({"agents": [{"pane_id": None}]})):
+            with self.subTest(reply):
+                ext = FakeExt([(("tty7", "agents"), reply)])
+                self.assertEqual(self.call("tick", ext=ext)[0], 0)
+                self.assertIn("tty7 no responde", self.log_text("a"))
+                self.assertEqual(state.load("a")["runs"]["r1"]["status"], "trabajando")
+
+    def test_run_without_issues_search_logs(self):
+        self.make_bot("a")
+        code, out, _ = self.call("run", "a")
+        self.assertEqual(code, 0)
+        self.assertIn("no hay issues", out)
+        self.assertIn("issues", self.log_text("a"))
+
+    def test_fire_without_issues_search_logs(self):
+        self.make_bot("a", schedule="* * * * *")
+        data = state.load("a")
+        data["last_fire"] = (T0 - timedelta(minutes=5)).isoformat()
+        state.save("a", data)
+        self.assertEqual(self.call("tick", ext=FakeExt([self.tty7_agents()]))[0], 0)
+        self.assertIn("issues", self.log_text("a"))
+        self.assertEqual(self.start.call_count, 0)
+
+
 class TickTest(CliBase):
     def test_busy_lock_is_silent(self):
         self.make_bot("a", schedule="* * * * *")

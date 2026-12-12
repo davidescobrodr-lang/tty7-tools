@@ -17,7 +17,7 @@ from tty7bot.ext import ExtError
 T0 = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
 
 
-class PollTest(unittest.TestCase):
+class PollBase(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.tmp)]))
@@ -36,6 +36,9 @@ class PollTest(unittest.TestCase):
 
     def agent(self, status="working", activity=1, turns=1):
         return {5: {"status": status, "activity": activity, "turns": turns}}
+
+
+class PollTest(PollBase):
 
     def test_result_wins_over_waiting(self):
         (self.tareas / "resultado.json").write_text("{}")
@@ -111,6 +114,7 @@ class PollTest(unittest.TestCase):
             self.assertEqual(worker.poll(self.bot, self.run_, self.agent(), self.ext, T0), "working")
 
     def test_pane_missing_is_gone(self):
+        self.run_["seen"] = True
         self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0), "gone")
 
     def test_status_returns_to_trabajando_and_syncs(self):
@@ -123,6 +127,92 @@ class PollTest(unittest.TestCase):
         ext = FakeExt([(["tty7-run", "set"], ExtError(["tty7-run"], 1, "x"))])
         a = self.agent("waiting")
         self.assertEqual(worker.poll(self.bot, self.run_, a, ext, T0), "question")
+
+
+class GraceTest(PollBase):
+    """Arranque: claude-david tarda en aparecer en tty7 agents."""
+
+    def setUp(self):
+        super().setUp()
+        self.ext = FakeExt([(["tty7-run", "set"], ""), (["tty7", "capture"], "$ claude-david ...\n"),
+                            (["tty7", "send"], ""), (["tty7-ask", "--close"], "")])
+
+    def log_text(self):
+        f = self.tmp / "state" / "deps.log"
+        return f.read_text() if f.exists() else ""
+
+    def test_start_then_immediate_poll_is_working(self):
+        self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0), "working")
+        self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0 + timedelta(minutes=9)), "working")
+
+    def test_unseen_after_grace_is_gone(self):
+        self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0 + timedelta(minutes=11)), "gone")
+
+    def test_seen_then_absent_is_gone(self):
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent(), self.ext, T0), "working")
+        self.assertTrue(self.run_["seen"])
+        self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0 + timedelta(minutes=1)), "gone")
+
+    def test_browser_dialog_accepted_once(self):
+        self.ext.responses[1] = (["tty7", "capture"], "Use browser tools?\n> 1. No, Keep browser tools off\n")
+        worker.poll(self.bot, self.run_, {}, self.ext, T0)
+        worker.poll(self.bot, self.run_, {}, self.ext, T0 + timedelta(minutes=1))
+        self.assertIn(["tty7", "capture", "%5", "--plain"], self.ext.calls)
+        self.assertEqual([c for c in self.ext.calls if c[:2] == ["tty7", "send"]],
+                         [["tty7", "send", "%5", "--enter"]])
+        self.assertTrue(self.run_["browser_dialog"])
+
+    def test_no_dialog_no_send(self):
+        worker.poll(self.bot, self.run_, {}, self.ext, T0)
+        self.assertFalse(any(c[:2] == ["tty7", "send"] for c in self.ext.calls))
+
+    def test_capture_failure_only_logs(self):
+        self.ext.responses[1] = (["tty7", "capture"], ExtError(["tty7", "capture"], 1, "sin pane"))
+        self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0), "working")
+        self.assertIn("sin pane", self.log_text())
+
+    def test_no_capture_once_seen(self):
+        worker.poll(self.bot, self.run_, self.agent(), self.ext, T0)
+        self.assertFalse(any(c[:2] == ["tty7", "capture"] for c in self.ext.calls))
+
+    def test_answered_ask_is_closed(self):
+        (self.tareas / "pregunta.json").write_text(json.dumps({"question": "?", "time": "t1"}))
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent(), self.ext, T0), "question")
+        # El usuario respondió en el pane: el agente trabaja y avanzó un turno.
+        t = T0 + timedelta(minutes=5)
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent(turns=2), self.ext, t), "working")
+        self.assertIn(["tty7-ask", "--close", str(self.tmp / "wt"), "--answer", "(respondida en el pane)"],
+                      self.ext.calls)
+        self.assertEqual(self.run_["status"], "trabajando")
+        self.assertEqual(datetime.fromisoformat(self.run_["last_activity"]), t)
+
+    def test_ask_not_closed_without_progress(self):
+        (self.tareas / "pregunta.json").write_text(json.dumps({"question": "?", "time": "t1"}))
+        worker.poll(self.bot, self.run_, self.agent(), self.ext, T0)
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent(), self.ext, T0), "question")
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent("waiting", activity=2), self.ext, T0),
+                         "question")
+        self.assertFalse(any(c[0] == "tty7-ask" for c in self.ext.calls))
+
+    def test_close_failure_only_logs(self):
+        self.ext.responses[3] = (["tty7-ask", "--close"], ExtError(["tty7-ask"], 1, "roto"))
+        (self.tareas / "pregunta.json").write_text(json.dumps({"question": "?", "time": "t1"}))
+        worker.poll(self.bot, self.run_, self.agent(), self.ext, T0)
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent(activity=2), self.ext, T0), "working")
+        self.assertIn("roto", self.log_text())
+        self.assertEqual(len(self.ext.notices), 1)
+
+    def test_question_with_dead_agent_is_gone(self):
+        for kind in ("ask", "waiting"):
+            with self.subTest(kind):
+                run = dict(self.run_)
+                f = self.tareas / "pregunta.json"
+                if kind == "ask":
+                    f.write_text(json.dumps({"question": "?", "time": "t1"}))
+                a = self.agent() if kind == "ask" else self.agent("waiting")
+                self.assertEqual(worker.poll(self.bot, run, a, self.ext, T0), "question")
+                self.assertEqual(worker.poll(self.bot, run, {}, self.ext, T0 + timedelta(minutes=1)), "gone")
+                f.unlink(missing_ok=True)
 
 
 class AgentsTest(unittest.TestCase):
