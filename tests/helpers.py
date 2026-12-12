@@ -11,6 +11,9 @@ sys.dont_write_bytecode = True  # sin __pycache__ dentro de bin/
 ROOT = Path(__file__).resolve().parent.parent
 BIN = ROOT / "bin"
 
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))  # para importar tty7bot
+
 
 def load(name):
     """Carga bin/<name> (sin extensión .py) como módulo."""
