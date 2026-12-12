@@ -1,0 +1,143 @@
+"""Workers de los bots: arranque en un worktree de tty7 con claude-david."""
+import re
+import shlex
+import unicodedata
+from datetime import datetime
+from pathlib import Path
+
+from tty7bot import state
+from tty7bot.botdef import BotDef
+from tty7bot.ext import Ext, ExtError
+
+WORKSPACE = "bots"
+PROMPT = "Lee .tty7-tareas/tarea.md y cumple la tarea."
+EXCLUDE = ".tty7-tareas/"
+
+
+def _has_workspace(ext: Ext) -> bool:
+    data = ext.json(["tty7", "ws", "ls", "--json"])
+    return any(w.get("name") == WORKSPACE for w in data.get("workspaces", []))
+
+
+def ensure_workspace(ext: Ext) -> None:
+    """Crea el workspace `bots` si falta. Si crearlo falla, otro tick pudo crearlo."""
+    if _has_workspace(ext):
+        return
+    try:
+        ext.run(["tty7", "ws", "new", WORKSPACE, "--json"])
+    except ExtError:
+        if not _has_workspace(ext):
+            raise
+
+
+def slug(text: str, limit: int = 30) -> str:
+    """Texto -> [a-z0-9-], sin tildes, de hasta `limit` caracteres."""
+    plain = unicodedata.normalize("NFKD", text).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:limit].strip("-")
+
+
+def task_text(bot: BotDef, issue: dict | None, task: str | None) -> str:
+    parts = [bot.body.strip(), ""]
+    if issue is not None:
+        parts += ["## Issue", "", f"**#{issue['number']} {issue['title']}**",
+                  f"URL: {issue['url']}", "", issue.get("body") or "(sin descripción)"]
+    else:
+        parts += ["## Tarea", "", task or ""]
+    if bot.autonomy == "comment":
+        permiso = ("No hagas commits. Solo lee y analiza. Escribe tu conclusión en el "
+                   "resumen de `tty7-done`.")
+    else:
+        permiso = "Haz commit de tus cambios en esta rama."
+    parts += ["", "## Qué puedes hacer", "", permiso,
+              "Nunca hagas push. Nunca uses `gh`.",
+              "", "## Entrega", "",
+              "Al terminar ejecuta `tty7-done --outcome succeeded|failed --summary \"<resumen>\"`.",
+              "Ejecútalo también si fallas.",
+              "Si falta una decisión, ejecuta `tty7-ask \"<pregunta>\"` y termina tu turno.",
+              ""]
+    return "\n".join(parts)
+
+
+def claude_argv(bot: BotDef) -> list[str]:
+    argv = ["claude-david"]
+    if bot.permission_mode:
+        argv += ["--permission-mode", bot.permission_mode]
+    if bot.allowed_tools:
+        argv += ["--allowedTools", *bot.allowed_tools]
+    denied = ["Bash(git push:*)", "Bash(gh:*)"]
+    if bot.autonomy == "comment":
+        denied.append("Bash(git commit:*)")
+    argv += ["--disallowedTools", *denied, PROMPT]
+    return argv
+
+
+def _add_exclude(repo: Path, ext: Ext) -> None:
+    common = ext.run(["git", "-C", str(repo), "rev-parse", "--git-common-dir"]).strip()
+    common_path = Path(common)
+    if not common_path.is_absolute():
+        common_path = repo / common_path
+    exclude = common_path / "info" / "exclude"
+    exclude.parent.mkdir(parents=True, exist_ok=True)
+    current = exclude.read_text() if exclude.exists() else ""
+    if EXCLUDE not in current.splitlines():
+        sep = "" if not current or current.endswith("\n") else "\n"
+        exclude.write_text(current + sep + EXCLUDE + "\n")
+
+
+def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None = None) -> dict:
+    repo = str(bot.repo)
+    ext.run(["git", "-C", repo, "fetch", "origin"])
+    base = bot.base
+    if not base:
+        head = ext.run(["git", "-C", repo, "symbolic-ref", "--short",
+                        "refs/remotes/origin/HEAD"]).strip()
+        base = head.removeprefix("origin/")
+    ensure_workspace(ext)
+
+    if issue is not None:
+        branch = f"bot/{bot.name}/{issue['number']}"
+        objective = issue["title"]
+    else:
+        branch = f"bot/{bot.name}/{slug(task or '') or 'tarea'}"
+        objective = task or ""
+    wt_name = branch.replace("/", "-")
+    info = ext.json(["tty7", "worktree", "new", wt_name, "--repo", repo, "--branch", branch,
+                     "--from", f"origin/{base}", "--ws", WORKSPACE, "--no-setup", "--json"])
+    path = str(info["path"])
+    pane = int(info["pane"])
+    try:
+        tareas = Path(path) / ".tty7-tareas"
+        tareas.mkdir(parents=True, exist_ok=True)
+        (tareas / "tarea.md").write_text(task_text(bot, issue, task))
+        head = ext.run(["git", "-C", path, "rev-parse", "HEAD"]).strip()
+        (tareas / "base").write_text(head + "\n")
+        _add_exclude(bot.repo, ext)
+        ext.run(["tty7-trust", path])
+        run_id = ext.run(["tty7-run", "new", f"{bot.name}: {objective}"]).strip()
+        ext.run(["tty7-run", "add", run_id, bot.name, "--pane", f"%{pane}",
+                 "--worktree", path, "--branch", branch])
+        ext.run(["tty7-run", "set", run_id, bot.name, "--status", "trabajando"])
+        ext.run(["tty7", "send", f"%{pane}",
+                 f"cd {path} && {shlex.join(claude_argv(bot))}", "--enter"])
+    except (ExtError, OSError) as e:
+        state.log(bot.name, f"arranque fallido en {branch}: {e}")
+        for argv in (["tty7", "worktree", "rm", wt_name, "--repo", repo, "--close-panes", "--json"],
+                     ["tty7-trust", "--remove", path]):
+            try:
+                ext.run(argv)
+            except ExtError as e2:
+                state.log(bot.name, f"limpieza fallida ({' '.join(argv[:3])}): {e2}")
+        raise
+
+    now = datetime.now().astimezone().isoformat(timespec="seconds")
+    record = {"run_id": run_id, "issue": issue["number"] if issue is not None else None,
+              "task": task if issue is None else None, "branch": branch, "worktree": path,
+              "pane": pane, "status": "trabajando", "started": now, "last_activity": now,
+              "agent_sig": None, "notified_question": None, "published": [],
+              "publish_tries": 0, "note": None, "base_branch": base}
+    data = state.load(bot.name)
+    data["runs"][run_id] = record
+    if issue is not None:
+        data["taken"][str(issue["number"])] = run_id
+    state.save(bot.name, data)
+    return record
