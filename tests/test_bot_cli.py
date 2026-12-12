@@ -170,6 +170,78 @@ class RunTest(CliBase):
                 subprocess.run(["rm", "-rf", self.env["TTY7_BOTS_STATE"]])
 
 
+class FixRound1Test(CliBase):
+    def test_run_picks_issue_inside_lock(self):
+        self.make_bot("a", issues="label:bot")
+        seen = {}
+
+        def fake_next(bot, data, ext, limit):
+            seen["locked"] = True
+            try:
+                with state.TickLock(blocking=False):
+                    seen["locked"] = False
+            except state.LockBusy:
+                pass
+            return [{"number": 5, "title": "t", "body": "", "url": "u"}]
+
+        with unittest.mock.patch.object(cli.issues, "next_issues", fake_next):
+            self.assertEqual(self.call("run", "a")[0], 0)
+        self.assertTrue(seen["locked"])
+
+    def test_published_run_without_result_not_finished(self):
+        self.make_bot("a")
+        self.call("run", "a", "x")
+        data = state.load("a")
+        data["runs"]["r1"]["published"] = ["push"]
+        state.save("a", data)
+        ext = FakeExt([self.tty7_agents((41,))])
+        with unittest.mock.patch.object(cli.worker, "poll", return_value="working"), \
+                unittest.mock.patch.object(cli.publish, "finish") as fin:
+            self.call("tick", ext=ext)
+        fin.assert_not_called()
+
+    def test_published_run_with_result_calls_finish(self):
+        self.make_bot("a")
+        self.call("run", "a", "x")
+        wt = self.tmp / "wt"
+        (wt / ".tty7-tareas").mkdir(parents=True)
+        (wt / ".tty7-tareas" / "resultado.json").write_text("{}")
+        data = state.load("a")
+        data["runs"]["r1"]["published"] = ["push"]
+        data["runs"]["r1"]["worktree"] = str(wt)
+        state.save("a", data)
+        ext = FakeExt([self.tty7_agents((41,))])
+        with unittest.mock.patch.object(cli.publish, "finish") as fin:
+            self.call("tick", ext=ext)
+        self.assertEqual(fin.call_args.args[3], "result")
+
+    def test_json_wait_single_document(self):
+        self.make_bot("a")
+
+        def fake_finish(bot, run, ext, event):
+            run["status"] = "terminada"
+
+        ext = FakeExt([self.tty7_agents((41,))])
+        with unittest.mock.patch.object(cli.worker, "poll", return_value="result"), \
+                unittest.mock.patch.object(cli.publish, "finish", fake_finish):
+            code, out, _ = self.call("run", "a", "x", "--json", "--wait", ext=ext)
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out)["status"], "terminada")
+
+    def test_json_no_issues(self):
+        self.make_bot("a", issues="label:bot")
+        code, out, _ = self.call("run", "a", "--json", ext=FakeExt(self.gh([])))
+        self.assertEqual(json.loads(out), {"run_id": None, "reason": "no hay issues"})
+
+    def test_capacity_count_error(self):
+        self.make_bot("a")
+        Path(self.env["TTY7_BOTS_STATE"]).mkdir(parents=True, exist_ok=True)
+        (Path(self.env["TTY7_BOTS_STATE"]) / "a.json").write_text("{roto")
+        code, _, err = self.call("run", "a", "x")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
+
+
 class TickTest(CliBase):
     def test_busy_lock_is_silent(self):
         self.make_bot("a", schedule="* * * * *")

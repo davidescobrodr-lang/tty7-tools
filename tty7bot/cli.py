@@ -136,17 +136,20 @@ def _has_capacity(bot: BotDef) -> str | None:
     return None
 
 
+
 def _step(bot: BotDef, run: dict, agents: dict, ext: Ext, now: datetime) -> str:
-    """Un paso de poll y finish sobre una corrida activa. Devuelve el evento."""
+    """Un paso de poll y finish sobre una corrida activa. Devuelve el evento.
+
+    Si un paso de publicación falló, la corrida sigue activa y poll vuelve a
+    devolver "result" mientras exista resultado.json: finish reintenta."""
     event = worker.poll(bot, run, agents, ext, now)
     if event in TERMINAL_EVENTS:
         publish.finish(bot, run, ext, event)
-    elif run.get("published"):
-        publish.finish(bot, run, ext, "gone")
     return event
 
 
-def _wait(bot: BotDef, run_id: str, ext: Ext, now: Callable[[], datetime]) -> int:
+def _wait(bot: BotDef, run_id: str, ext: Ext, now: Callable[[], datetime]) -> dict:
+    """Espera a que la corrida salga de ACTIVE. Devuelve su registro final."""
     while True:
         try:
             agents = worker.agents_by_pane(ext)
@@ -159,10 +162,8 @@ def _wait(bot: BotDef, run_id: str, ext: Ext, now: Callable[[], datetime]) -> in
             if run["status"] in state.ACTIVE and agents is not None:
                 _step(bot, run, agents, ext, now())
                 state.save(bot.name, data)
-            status = run["status"]
-        if status not in state.ACTIVE:
-            print(f"{run_id}: {status}")
-            return 0 if status == "terminada" else 1
+            if run["status"] not in state.ACTIVE:
+                return run
         sleep(POLL_SECONDS)
 
 
@@ -171,39 +172,50 @@ def cmd_run(args, ext: Ext, now: Callable[[], datetime]) -> int:
     if bot is None:
         return 2
     issue = None
-    try:
-        if args.issue is not None:
+    if args.issue is not None:
+        try:
             issue = issues.get_issue(bot, args.issue, ext)
-        elif not args.task:
-            found = issues.next_issues(bot, state.load(bot.name), ext, 1)
-            if not found:
-                print("no hay issues")
-                return 0
-            issue = found[0]
-    except ExtError as e:
-        _err(f"no se pudieron leer los issues: {e}")
-        return 1
+        except ExtError as e:
+            _err(f"no se pudo leer el issue: {e}")
+            return 1
     try:
         with state.TickLock(blocking=True):
-            why = _has_capacity(bot)
+            try:
+                why = _has_capacity(bot)
+            except Exception as e:  # estado ilegible de algún bot
+                _err(f"no se pudo contar los workers activos: {e}")
+                return 1
             if why:
                 _err(f"sin capacidad: {why}")
                 return 3
+            data = state.load(bot.name)
             if args.issue is not None:
-                data = state.load(bot.name)
                 data["taken"].pop(str(args.issue), None)
                 state.save(bot.name, data)
+            elif not args.task:
+                # La selección va dentro del bloqueo: un tick no puede tomar el mismo issue.
+                found = issues.next_issues(bot, data, ext, 1)
+                if not found:
+                    if args.json:
+                        print(json.dumps({"run_id": None, "reason": "no hay issues"}))
+                    else:
+                        print("no hay issues")
+                    return 0
+                issue = found[0]
             record = worker.start(bot, ext, issue=issue, task=None if issue else args.task)
     except ExtError as e:
         _err(f"no se pudo arrancar el worker: {e}")
         return 1
+    if args.wait:
+        print(f"{record['run_id']}: esperando al worker...", file=sys.stderr if args.json else sys.stdout)
+        record = _wait(bot, record["run_id"], ext, now)
     if args.json:
         print(json.dumps(record, ensure_ascii=False))
+    elif args.wait:
+        print(f"{record['run_id']}: {record['status']}")
     else:
         print(record["run_id"])
-    if args.wait:
-        return _wait(bot, record["run_id"], ext, now)
-    return 0
+    return 0 if not args.wait or record["status"] == "terminada" else 1
 
 
 # ---------------------------------------------------------------- tick
