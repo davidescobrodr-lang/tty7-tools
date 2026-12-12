@@ -300,6 +300,70 @@ class TickTest(CliBase):
         self.assertIn("error en el tick", self.log_text("a"))
 
 
+class TimerTest(CliBase):
+    def setUp(self):
+        super().setUp()
+        self.xdg = self.tmp / "xdg"
+        p = unittest.mock.patch.dict(os.environ, {"XDG_CONFIG_HOME": str(self.xdg)})
+        p.start()
+        self.addCleanup(p.stop)
+        self.unit_dir = self.xdg / "systemd" / "user"
+
+    def ext(self):
+        return FakeExt([(["systemctl"], "")])
+
+    def test_install_writes_units_and_enables(self):
+        ext = self.ext()
+        self.assertEqual(self.call("install-timer", ext=ext)[0], 0)
+        service = (self.unit_dir / "tty7-bot.service").read_text()
+        timer = (self.unit_dir / "tty7-bot.timer").read_text()
+        for line in ("Type=oneshot",
+                     "Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
+                     "ExecStart=%h/.local/bin/tty7-bot tick"):
+            self.assertIn(line, service.splitlines())
+        for line in ("OnBootSec=2min", "OnUnitActiveSec=5min", "Persistent=true",
+                     "WantedBy=timers.target"):
+            self.assertIn(line, timer.splitlines())
+        self.assertEqual(ext.calls, [
+            ["systemctl", "--user", "daemon-reload"],
+            ["systemctl", "--user", "enable", "--now", "tty7-bot.timer"]])
+
+    def test_uninstall_removes_units(self):
+        self.call("install-timer", ext=self.ext())
+        ext = self.ext()
+        self.assertEqual(self.call("uninstall-timer", ext=ext)[0], 0)
+        self.assertFalse((self.unit_dir / "tty7-bot.service").exists())
+        self.assertFalse((self.unit_dir / "tty7-bot.timer").exists())
+        self.assertEqual(ext.calls, [
+            ["systemctl", "--user", "disable", "--now", "tty7-bot.timer"],
+            ["systemctl", "--user", "daemon-reload"]])
+
+    def test_uninstall_without_units_still_succeeds(self):
+        self.assertEqual(self.call("uninstall-timer", ext=self.ext())[0], 0)
+
+    def test_systemctl_failure_gives_exit_1(self):
+        ext = FakeExt([(["systemctl"], ExtError(["systemctl"], 1, "boom"))])
+        code, _, err = self.call("install-timer", ext=ext)
+        self.assertEqual(code, 1)
+        self.assertIn("boom", err)
+
+
+class ExampleTest(unittest.TestCase):
+    def test_bugfix_example_is_valid(self):
+        from tty7bot import botdef
+        with tempfile.TemporaryDirectory() as d:
+            repo = Path(d) / "repo"
+            (repo / ".git").mkdir(parents=True)
+            text = (helpers.ROOT / "examples" / "bugfix.md").read_text()
+            lines = [f'repo = "{repo}"' if l.startswith("repo =") else l
+                     for l in text.splitlines()]
+            self.assertTrue(any(l.startswith("repo = ") for l in lines))
+            path = Path(d) / "bugfix.md"
+            path.write_text("\n".join(lines) + "\n")
+            bot = botdef.load_bot(path)
+            self.assertEqual(bot.autonomy, "comment")
+
+
 class BinTest(unittest.TestCase):
     def test_help(self):
         r = helpers.run("tty7-bot", "--help")

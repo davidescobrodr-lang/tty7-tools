@@ -1,10 +1,12 @@
-"""CLI de tty7-bot: ls, show, run y tick."""
+"""CLI de tty7-bot: ls, show, run, tick y el timer de systemd."""
 import argparse
 import dataclasses
 import json
+import os
 import sys
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Callable
 
 from tty7bot import botdef, cron, issues, publish, state, worker
@@ -289,6 +291,68 @@ def cmd_tick(ext: Ext, now_fn: Callable[[], datetime]) -> int:
         lock.__exit__(None, None, None)
 
 
+# ---------------------------------------------------------------- timer
+
+SERVICE = """[Unit]
+Description=tty7-bot: revisa los workers y dispara los horarios
+
+[Service]
+Type=oneshot
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/tty7-bot tick
+"""
+
+TIMER = """[Unit]
+Description=Ejecuta tty7-bot tick cada 5 minutos
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=5min
+Persistent=true
+
+[Install]
+WantedBy=timers.target
+"""
+
+
+def _unit_dir() -> Path:
+    env = os.environ.get("XDG_CONFIG_HOME")
+    base = Path(env) if env else Path.home() / ".config"
+    return base / "systemd" / "user"
+
+
+def cmd_install_timer(ext: Ext) -> int:
+    d = _unit_dir()
+    try:
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "tty7-bot.service").write_text(SERVICE, encoding="utf-8")
+        (d / "tty7-bot.timer").write_text(TIMER, encoding="utf-8")
+        ext.run(["systemctl", "--user", "daemon-reload"])
+        ext.run(["systemctl", "--user", "enable", "--now", "tty7-bot.timer"])
+    except (ExtError, OSError) as e:
+        _err(f"no se pudo instalar el timer: {e}")
+        return 1
+    print(f"timer instalado en {d}")
+    return 0
+
+
+def cmd_uninstall_timer(ext: Ext) -> int:
+    d = _unit_dir()
+    try:
+        try:
+            ext.run(["systemctl", "--user", "disable", "--now", "tty7-bot.timer"])
+        except ExtError as e:  # p. ej. el timer ya no existe: se borran los archivos igual
+            _err(f"aviso: {e}")
+        for name in ("tty7-bot.service", "tty7-bot.timer"):
+            (d / name).unlink(missing_ok=True)
+        ext.run(["systemctl", "--user", "daemon-reload"])
+    except (ExtError, OSError) as e:
+        _err(f"no se pudo desinstalar el timer: {e}")
+        return 1
+    print("timer desinstalado")
+    return 0
+
+
 # ---------------------------------------------------------------- main
 
 def build_parser() -> argparse.ArgumentParser:
@@ -307,6 +371,8 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument("--wait", action="store_true", help="espera a que el worker termine")
     run.add_argument("--json", action="store_true", help="imprime la corrida en JSON")
     sub.add_parser("tick", help="revisa los workers y dispara los horarios (para el timer)")
+    sub.add_parser("install-timer", help="instala y activa el timer de systemd del usuario")
+    sub.add_parser("uninstall-timer", help="desactiva y borra el timer de systemd")
     return p
 
 
@@ -320,4 +386,8 @@ def main(argv: list[str] | None = None, ext: Ext | None = None,
         return cmd_show(args, now())
     if args.cmd == "run":
         return cmd_run(args, ext, now)
+    if args.cmd == "install-timer":
+        return cmd_install_timer(ext)
+    if args.cmd == "uninstall-timer":
+        return cmd_uninstall_timer(ext)
     return cmd_tick(ext, now)
