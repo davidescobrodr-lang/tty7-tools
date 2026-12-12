@@ -164,16 +164,25 @@ def _set_status(bot: BotDef, run: dict, status: str, ext: Ext) -> None:
         state.log(bot.name, f"tty7-run set falló ({run['run_id']} {status}): {e}")
 
 
-def _question_id(tareas: Path, agent: dict | None) -> str | None:
+def _question_id(tareas: Path, agent: dict | None) -> tuple[str, str] | None:
+    """(id, tipo) de la pregunta abierta, o None. Tipo: ask, waiting o done."""
     f = tareas / "pregunta.json"
-    if f.exists():
+    try:
+        text = f.read_text(encoding="utf-8")
+        mtime = f.stat().st_mtime_ns
+    except OSError:
+        text = None
+    if text is not None:
         try:
-            qid = json.loads(f.read_text(encoding="utf-8")).get("time")
-        except (OSError, ValueError, AttributeError):
+            qid = json.loads(text).get("time")
+        except (ValueError, AttributeError):
             qid = None
-        return str(qid) if qid is not None else f"archivo:{f.stat().st_mtime_ns}"
+        return (str(qid) if qid is not None else f"archivo:{mtime}"), "ask"
     if agent is not None and agent.get("status") == "waiting":
-        return f"waiting:{agent.get('activity')}"
+        return f"waiting:{agent.get('activity')}", "waiting"
+    if agent is not None and agent.get("status") == "done":
+        # Terminó su turno sin tty7-done: necesita al usuario.
+        return f"done:{agent.get('turns')}", "done"
     return None
 
 
@@ -183,14 +192,21 @@ def poll(bot: BotDef, run: dict, agents: dict[int, dict], ext: Ext, now: datetim
     if (tareas / "resultado.json").exists():
         return "result"
     agent = agents.get(int(run["pane"]))
-    qid = _question_id(tareas, agent)
-    if qid is not None:
+    found = _question_id(tareas, agent)
+    if found is not None:
+        qid, kind = found
         _set_status(bot, run, "pregunta", ext)
+        # Mientras haya pregunta el reloj de inactividad no corre.
+        run["last_activity"] = now.isoformat(timespec="seconds")
+        run["agent_sig"] = None
         if qid != run.get("notified_question"):
             where = f"issue #{run['issue']} — " if run.get("issue") is not None else ""
-            ext.notify(bot.name, f"El worker espera una respuesta — {where}pane %{run['pane']}")
+            what = ("El worker terminó su turno sin entregar resultado"
+                    if kind == "done" else "El worker espera una respuesta")
+            ext.notify(bot.name, f"{what} — {where}pane %{run['pane']}")
             run["notified_question"] = qid
         return "question"
+    run["notified_question"] = None
     if agent is None:
         return "gone"
     _set_status(bot, run, "trabajando", ext)

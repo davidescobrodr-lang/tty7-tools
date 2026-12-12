@@ -78,6 +78,38 @@ class PollTest(unittest.TestCase):
         later = t + timedelta(hours=3)
         self.assertEqual(worker.poll(self.bot, self.run_, self.agent(activity=2), self.ext, later), "working")
 
+    def test_timeout_clock_restarts_after_question(self):
+        worker.poll(self.bot, self.run_, self.agent(), self.ext, T0)
+        w = self.agent("waiting")
+        for h in (0, 5, 10):
+            self.assertEqual(worker.poll(self.bot, self.run_, w, self.ext, T0 + timedelta(hours=h)), "question")
+        back = T0 + timedelta(hours=10, minutes=1)
+        self.assertEqual(worker.poll(self.bot, self.run_, self.agent(), self.ext, back), "working")
+
+    def test_done_without_result_is_question_never_timeout(self):
+        a = self.agent("done", turns=4)
+        self.assertEqual(worker.poll(self.bot, self.run_, a, self.ext, T0), "question")
+        self.assertEqual(self.run_["status"], "pregunta")
+        self.assertEqual(worker.poll(self.bot, self.run_, a, self.ext, T0 + timedelta(minutes=1)), "question")
+        self.assertEqual(len(self.ext.notices), 1)
+        self.assertIn("#7", self.ext.notices[0][1])
+        self.assertIn("%5", self.ext.notices[0][1])
+        self.assertEqual(worker.poll(self.bot, self.run_, a, self.ext, T0 + timedelta(hours=10)), "question")
+
+    def test_repeated_id_notifies_again_after_question_ends(self):
+        w = self.agent("waiting", activity=3)
+        worker.poll(self.bot, self.run_, w, self.ext, T0)
+        worker.poll(self.bot, self.run_, self.agent(), self.ext, T0)
+        self.assertIsNone(self.run_["notified_question"])
+        worker.poll(self.bot, self.run_, w, self.ext, T0)
+        self.assertEqual(len(self.ext.notices), 2)
+
+    def test_pregunta_vanishing_is_not_an_error(self):
+        f = self.tareas / "pregunta.json"
+        f.write_text("{}")
+        with unittest.mock.patch.object(Path, "stat", side_effect=FileNotFoundError(2, "no existe")):
+            self.assertEqual(worker.poll(self.bot, self.run_, self.agent(), self.ext, T0), "working")
+
     def test_pane_missing_is_gone(self):
         self.assertEqual(worker.poll(self.bot, self.run_, {}, self.ext, T0), "gone")
 
