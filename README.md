@@ -51,7 +51,7 @@ Cada bot es un archivo `~/.config/tty7-bots/<nombre>.md` (o `$TTY7_BOTS_DIR`). E
 | `max_workers` | Workers a la vez por bot (por defecto 1). El total entre todos los bots es 4. |
 | `base` | Rama de partida. Por defecto, la rama por defecto del remoto. |
 | `permission_mode` | Se pasa a `--permission-mode`. Valores: `default`, `acceptEdits`, `plan`, `dontAsk` o `auto`. Otro valor (también `bypassPermissions`) marca el bot como inválido. Sin él, Claude Code pide permiso. |
-| `allowed_tools` | Lista que se pasa a `--allowedTools`. |
+| `allowed_tools` | Lista que se pasa a `--allowedTools`. El bot agrega siempre `Bash(tty7-done:*)` y `Bash(tty7-ask:*)`. |
 | `timeout_hours` | Horas sin progreso antes de marcar la corrida `fallida` (por defecto 4). |
 
 Hay un ejemplo comentado en `examples/bugfix.md`. Su `repo` es un valor de ejemplo: cámbialo.
@@ -71,7 +71,7 @@ Además, el bot lanza siempre al worker con `--disallowedTools "Bash(git push:*)
 
 ### Permisos
 
-Lo que declara el `.md` (`permission_mode` y `allowed_tools`) corre sin preguntar. Cualquier otra cosa detiene al worker. El bot envía un aviso de escritorio una sola vez. Tú apruebas la acción en el pane, en la GUI de tty7. Un worker que espera tu respuesta no vence nunca. Un worker que terminó su turno sin `tty7-done` se trata igual.
+Lo que declara el `.md` (`permission_mode` y `allowed_tools`) corre sin preguntar. Cualquier otra cosa detiene al worker. El bot envía un aviso de escritorio una sola vez. El aviso nombra el workspace (`bots`) y el pane. Abre el workspace con `Ctrl+Shift+O` y aprueba la acción en el pane. Un worker que espera tu respuesta no vence nunca. Un worker que terminó su turno sin `tty7-done` se trata igual.
 
 Si el worker preguntó con `tty7-ask`, respondes en el pane. Cuando el agente vuelve a trabajar y avanza, el bot cierra la pregunta con `tty7-ask --close <worktree> --answer "(respondida en el pane)"`. Si el agente desaparece con una pregunta abierta, la corrida termina como `fallida` (worker desaparecido).
 

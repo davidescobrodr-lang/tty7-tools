@@ -39,7 +39,7 @@ class StartTest(unittest.TestCase):
             (["git", "-C", r, "symbolic-ref"], "origin/main\n"),
             (["git", "-C", r, "rev-parse", "--verify"], ExtError(["git"], 1, "")),
             (["tty7", "ws", "ls"], json.dumps({"workspaces": [{"id": "1", "name": "bots"}]})),
-            (["tty7", "worktree", "new"], json.dumps({"path": str(self.wt), "pane": 42})),
+            (["tty7", "worktree", "new"], json.dumps({"path": str(self.wt), "pane": 42, "tab": "tab-1"})),
             (["git", "-C", r, "rev-parse", "--git-common-dir"], self.common + "\n"),
             (["git", "-C", str(self.wt), "rev-parse"], "abc123\n"),
             (["tty7-trust"], ""),
@@ -48,6 +48,7 @@ class StartTest(unittest.TestCase):
             (["tty7-run", "set"], ""),
             (["tty7", "send"], send),
             (["tty7", "worktree", "rm"], "{}"),
+            (["tty7", "tab", "close"], "{}"),
         ])
 
     def test_start_issue_runs_steps_in_order(self):
@@ -95,16 +96,27 @@ class StartTest(unittest.TestCase):
         bot = make_bot(autonomy="comment", permission_mode="acceptEdits", allowed_tools=("Read", "Bash(ls:*)"))
         self.assertEqual(worker.claude_argv(bot), [
             "claude-david", PROMPT, "--permission-mode", "acceptEdits",
-            "--allowedTools", "Read", "Bash(ls:*)",
+            "--allowedTools", "Read", "Bash(ls:*)", "Bash(tty7-done:*)", "Bash(tty7-ask:*)",
             "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)", "Bash(git commit:*)"])
 
     def test_claude_argv_pr(self):
         argv = worker.claude_argv(make_bot(autonomy="pr"))
         self.assertEqual(argv, [
-            "claude-david", PROMPT, "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)"])
+            "claude-david", PROMPT, "--allowedTools", "Bash(tty7-done:*)", "Bash(tty7-ask:*)",
+            "--disallowedTools", "Bash(git push:*)", "Bash(gh:*)"])
         self.assertEqual(argv[1], PROMPT)
         self.assertNotIn("--dangerously-skip-permissions", argv)
         self.assertNotIn("-p", argv)
+
+    def test_delivery_tools_always_allowed_once(self):
+        bot = make_bot(allowed_tools=("Bash(tty7-done:*)", "Read"))
+        argv = worker.claude_argv(bot)
+        self.assertEqual(argv.count("Bash(tty7-done:*)"), 1)
+        self.assertEqual(argv.count("Bash(tty7-ask:*)"), 1)
+
+    def test_start_stores_tab(self):
+        run = worker.start(self.bot, self.ext(), issue=ISSUE)
+        self.assertEqual(run["tab"], "tab-1")
 
     def test_free_task_branch_slug(self):
         ext = self.ext()
@@ -120,6 +132,7 @@ class StartTest(unittest.TestCase):
             worker.start(self.bot, ext, issue=ISSUE)
         self.assertTrue(any(c[:3] == ["tty7", "worktree", "rm"] and "--close-panes" in c for c in ext.calls))
         self.assertIn(["tty7-trust", "--remove", str(self.wt)], ext.calls)
+        self.assertIn(["tty7", "tab", "close", "tab-1"], ext.calls)
         self.assertEqual(state.load("deps")["taken"], {})
 
     def test_oserror_is_wrapped_after_cleanup(self):

@@ -11,6 +11,8 @@ from tty7bot.botdef import BotDef
 from tty7bot.ext import Ext, ExtError
 
 WORKSPACE = "bots"
+# El worker siempre puede entregar y preguntar sin pedir permiso.
+DELIVERY_TOOLS = ("Bash(tty7-done:*)", "Bash(tty7-ask:*)")
 PROMPT = "Lee .tty7-tareas/tarea.md y cumple la tarea."
 EXCLUDE = ".tty7-tareas/"
 # claude-david tarda en aparecer en `tty7 agents`: antes de verlo, su ausencia no es "gone".
@@ -68,8 +70,8 @@ def claude_argv(bot: BotDef) -> list[str]:
     argv = ["claude-david", PROMPT]
     if bot.permission_mode:
         argv += ["--permission-mode", bot.permission_mode]
-    if bot.allowed_tools:
-        argv += ["--allowedTools", *bot.allowed_tools]
+    allowed = list(bot.allowed_tools) + [t for t in DELIVERY_TOOLS if t not in bot.allowed_tools]
+    argv += ["--allowedTools", *allowed]
     denied = ["Bash(git push:*)", "Bash(gh:*)"]
     if bot.autonomy == "comment":
         denied.append("Bash(git commit:*)")
@@ -143,8 +145,11 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
                  f"cd {shlex.quote(path)} && {shlex.join(claude_argv(bot))}", "--enter"])
     except (ExtError, OSError) as e:
         state.log(bot.name, f"arranque fallido en {branch}: {e}")
-        for argv in (["tty7", "worktree", "rm", wt_name, "--repo", repo, "--close-panes", "--json"],
-                     ["tty7-trust", "--remove", path]):
+        cleanup = [["tty7", "worktree", "rm", wt_name, "--repo", repo, "--close-panes", "--json"],
+                   ["tty7-trust", "--remove", path]]
+        if info.get("tab"):
+            cleanup.append(["tty7", "tab", "close", info["tab"]])
+        for argv in cleanup:
             try:
                 ext.run(argv)
             except ExtError as e2:
@@ -158,7 +163,8 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
               "task": task if issue is None else None, "branch": branch, "worktree": path,
               "pane": pane, "status": "trabajando", "started": now, "last_activity": now,
               "agent_sig": None, "notified_question": None, "published": [],
-              "publish_tries": 0, "note": None, "base_branch": base}
+              "publish_tries": 0, "note": None, "base_branch": base,
+              "tab": info.get("tab")}
     data = state.load(bot.name)
     data["runs"][run_id] = record
     if issue is not None:
@@ -281,7 +287,7 @@ def poll(bot: BotDef, run: dict, agents: dict[int, dict], ext: Ext, now: datetim
             where = f"issue #{run['issue']} — " if run.get("issue") is not None else ""
             what = ("El worker terminó su turno sin entregar resultado"
                     if kind == "done" else "El worker espera una respuesta")
-            ext.notify(bot.name, f"{what} — {where}pane %{run['pane']}")
+            ext.notify(bot.name, f"{what} — {where}workspace {WORKSPACE}, pane %{run['pane']}")
             run["notified_question"] = qid
             run["question_sig"] = ({"turns": agent.get("turns"), "activity": agent.get("activity")}
                                    if agent is not None else None)

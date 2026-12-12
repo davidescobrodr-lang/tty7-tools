@@ -95,6 +95,28 @@ class FinishTest(unittest.TestCase):
         self.assertEqual([c for c in ext.calls if c[:3] == ["gh", "issue", "comment"]].__len__(), 1)
         self.assertEqual(self.run_["status"], "terminada")
 
+    def test_comment_does_not_name_a_deleted_branch(self):
+        self.write()
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="comment"), self.run_, ext, "result")
+        com = next(c for c in ext.calls if c[:3] == ["gh", "issue", "comment"])
+        self.assertNotIn("Rama", com[com.index("--body") + 1])
+
+    def test_branch_autonomy_names_the_local_branch(self):
+        self.commit()
+        self.write()
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="branch"), self.run_, ext, "result")
+        com = next(c for c in ext.calls if c[:3] == ["gh", "issue", "comment"])
+        self.assertIn("bot/b/7", com[com.index("--body") + 1])
+
+    def test_cleanup_closes_the_tab(self):
+        self.write()
+        self.run_["tab"] = "tab-1"
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="comment"), self.run_, ext, "result")
+        self.assertIn(["tty7", "tab", "close", "tab-1"], ext.calls)
+
     def test_pr_flow(self):
         self.commit()
         self.write()

@@ -76,7 +76,7 @@ def _what(run: dict) -> str:
     return f"#{run['issue']}" if run.get("issue") else (run.get("task") or run["branch"])
 
 
-def _comment_body(run: dict, result: dict | None, event: str) -> str:
+def _comment_body(bot: BotDef, run: dict, result: dict | None, event: str) -> str:
     if event == "timeout":
         return (f"El bot superó el tiempo máximo sin terminar. La rama de trabajo es "
                 f"`{run['branch']}` (no se publicó nada).")
@@ -89,7 +89,8 @@ def _comment_body(run: dict, result: dict | None, event: str) -> str:
         lines += ["", f"PR (borrador): {run['note']}"]
     elif "push" in run["published"]:
         lines += ["", f"Rama: `{run['branch']}`"]
-    elif result.get("outcome") == "succeeded":
+    elif result.get("outcome") == "succeeded" and bot.autonomy != "comment":
+        # Con "comment" la rama se borra al limpiar: no se nombra.
         lines += ["", f"Rama local: `{run['branch']}` (no publicada)"]
     if result.get("dirty"):
         lines += ["", DIRTY]
@@ -111,7 +112,7 @@ def _do_step(step: str, bot: BotDef, run: dict, result: dict | None, ext: Ext, e
         run["note"] = url
     elif step == "comment":
         ext.run(["gh", "issue", "comment", str(run["issue"]), "-R", gh,
-                 "--body", _comment_body(run, result, event)])
+                 "--body", _comment_body(bot, run, result, event)])
 
 
 def finish(bot: BotDef, run: dict, ext: Ext, event: str) -> None:
@@ -160,8 +161,12 @@ def finish(bot: BotDef, run: dict, ext: Ext, event: str) -> None:
     if event == "timeout":
         return  # el pane queda abierto para inspección
     wt_name = run["branch"].replace("/", "-")
-    for argv in (["tty7", "worktree", "rm", wt_name, "--repo", str(bot.repo), "--close-panes"],
-                 ["tty7-trust", "--remove", run["worktree"]]):
+    cleanup = [["tty7", "worktree", "rm", wt_name, "--repo", str(bot.repo), "--close-panes"],
+               ["tty7-trust", "--remove", run["worktree"]]]
+    if run.get("tab"):
+        # Cerrar el pane deja la pestaña vacía en el workspace de los bots.
+        cleanup.append(["tty7", "tab", "close", run["tab"]])
+    for argv in cleanup:
         try:
             ext.run(argv)
         except ExtError as e:

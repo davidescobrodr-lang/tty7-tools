@@ -53,6 +53,7 @@ class PollTest(PollBase):
         self.assertEqual(len(self.ext.notices), 1)
         self.assertIn("#7", self.ext.notices[0][1])
         self.assertIn("%5", self.ext.notices[0][1])
+        self.assertIn("workspace bots", self.ext.notices[0][1])
         worker.poll(self.bot, self.run_, a, self.ext, T0)
         self.assertEqual(len(self.ext.notices), 1)
         f.write_text(json.dumps({"question": "?", "time": "t2"}))
