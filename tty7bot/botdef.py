@@ -8,6 +8,8 @@ from pathlib import Path
 from tty7bot import cron
 
 AUTONOMY = ("comment", "branch", "push", "pr")
+# bypassPermissions queda fuera: un bot nunca salta los permisos.
+PERMISSION_MODES = ("default", "acceptEdits", "plan", "dontAsk", "auto")
 NAME_RE = re.compile(r"^[a-z0-9-]+$")
 KEYS = {
     "repo", "github", "schedule", "issues", "autonomy", "max_workers",
@@ -110,6 +112,11 @@ def load_bot(path: Path) -> BotDef:
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         raise BotError("allowed_tools debe ser una lista de textos")
 
+    permission_mode = _opt_str(data, "permission_mode")
+    if permission_mode is not None and permission_mode not in PERMISSION_MODES:
+        raise BotError(f"permission_mode '{permission_mode}' no permitido: usa uno de "
+                       + ", ".join(PERMISSION_MODES))
+
     schedule = _opt_str(data, "schedule")
     if schedule is not None:
         try:
@@ -127,7 +134,7 @@ def load_bot(path: Path) -> BotDef:
         autonomy=autonomy,
         max_workers=max_workers,
         base=_opt_str(data, "base"),
-        permission_mode=_opt_str(data, "permission_mode"),
+        permission_mode=permission_mode,
         allowed_tools=tuple(tools),
         timeout_hours=timeout,
         body=body.strip(),
@@ -142,6 +149,6 @@ def load_all(bots_dir: Path) -> list[BotDef | tuple[str, str]]:
     for path in sorted(bots_dir.glob("*.md")):
         try:
             result.append(load_bot(path))
-        except BotError as e:
+        except Exception as e:  # cualquier fallo marca solo este bot como inválido
             result.append((path.stem, str(e)))
     return result

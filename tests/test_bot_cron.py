@@ -25,7 +25,8 @@ class ParseTest(unittest.TestCase):
 
     def test_rejects(self):
         for expr in ("* * * *", "60 * * * *", "* * * * 8", "a * * * *",
-                     "*/0 * * * *", "", "5-1 * * * *", "* * 0 * *"):
+                     "*/0 * * * *", "", "5-1 * * * *", "* * 0 * *",
+                     "² * * * *", "*/² * * * *", "٣ * * * *"):
             with self.assertRaises(CronError, msg=expr):
                 cron.parse(expr)
 

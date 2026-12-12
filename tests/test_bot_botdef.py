@@ -3,6 +3,7 @@ import os
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import helpers  # noqa: F401  (ajusta sys.path)
@@ -163,6 +164,40 @@ timeout_hours = 2.5''', "\n  Cuerpo del bot  \n\n")
         self.assertEqual([r[0] if isinstance(r, tuple) else r.name for r in res],
                          ["feo", "zeta"])
         self.assertIsInstance(res[0], tuple)
+        self.assertIsInstance(res[1], BotDef)
+
+    def test_permission_mode_allowed_values(self):
+        for mode in ("default", "acceptEdits", "plan", "dontAsk", "auto"):
+            p = self.write("pm.md", f'repo = "{self.repo}"\npermission_mode = "{mode}"')
+            self.assertEqual(botdef.load_bot(p).permission_mode, mode)
+
+    def test_permission_mode_rejects_others(self):
+        for mode in ("bypassPermissions", "yolo"):
+            p = self.write("pm.md", f'repo = "{self.repo}"\npermission_mode = "{mode}"')
+            with self.assertRaisesRegex(BotError, mode):
+                botdef.load_bot(p)
+
+    def test_superscript_digit_schedule_is_invalid_bot(self):
+        self.write("zeta.md", f'repo = "{self.repo}"')
+        self.write("sup.md", f'repo = "{self.repo}"\nschedule = "² * * * *"')
+        res = botdef.load_all(self.bots)
+        self.assertEqual(res[0][0], "sup")
+        self.assertIn("schedule", res[0][1])
+        self.assertIsInstance(res[1], BotDef)
+
+    def test_load_all_catches_any_exception(self):
+        self.write("zeta.md", f'repo = "{self.repo}"')
+        self.write("alfa.md", f'repo = "{self.repo}"')
+        real = botdef.load_bot
+
+        def fake(path):
+            if path.stem == "alfa":
+                raise RuntimeError("inesperado")
+            return real(path)
+
+        with unittest.mock.patch.object(botdef, "load_bot", fake):
+            res = botdef.load_all(self.bots)
+        self.assertEqual(res[0], ("alfa", "inesperado"))
         self.assertIsInstance(res[1], BotDef)
 
     def test_load_all_missing_dir(self):

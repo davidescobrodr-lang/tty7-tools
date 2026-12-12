@@ -23,7 +23,7 @@ class Cron:
 
 
 def _num(text: str, name: str, lo: int, hi: int) -> int:
-    if not text.isdigit():
+    if not (text.isascii() and text.isdigit()):
         raise CronError(f"{name}: '{text}' no es un número")
     n = int(text)
     if not lo <= n <= hi:
