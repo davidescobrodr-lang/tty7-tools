@@ -67,6 +67,8 @@ def load_bot(path: Path) -> BotDef:
         raise BotError(f"nombre inválido '{name}': usa solo a-z, 0-9 y guiones")
     try:
         text = path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as e:
+        raise BotError(f"el archivo no es UTF-8 válido: {e}") from e
     except OSError as e:
         raise BotError(f"no se pudo leer el archivo: {e}") from e
     front, body = _split(text)

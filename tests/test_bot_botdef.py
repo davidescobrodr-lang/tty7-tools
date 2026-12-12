@@ -148,6 +148,17 @@ timeout_hours = 2.5''', "\n  Cuerpo del bot  \n\n")
         self.assertIsInstance(res[1], BotDef)
         self.assertEqual(res[1].name, "zeta")
 
+    def test_non_utf8_file_does_not_crash(self):
+        self.write("zeta.md", f'repo = "{self.repo}"')
+        (self.bots / "feo.md").write_bytes(b"\xff")
+        with self.assertRaisesRegex(BotError, "UTF-8"):
+            botdef.load_bot(self.bots / "feo.md")
+        res = botdef.load_all(self.bots)
+        self.assertEqual([r[0] if isinstance(r, tuple) else r.name for r in res],
+                         ["feo", "zeta"])
+        self.assertIsInstance(res[0], tuple)
+        self.assertIsInstance(res[1], BotDef)
+
     def test_load_all_missing_dir(self):
         self.assertEqual(botdef.load_all(self.tmp / "nada"), [])
 
