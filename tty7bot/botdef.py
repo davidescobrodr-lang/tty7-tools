@@ -5,6 +5,8 @@ import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
+from tty7bot import cron
+
 AUTONOMY = ("comment", "branch", "push", "pr")
 NAME_RE = re.compile(r"^[a-z0-9-]+$")
 KEYS = {
@@ -108,12 +110,19 @@ def load_bot(path: Path) -> BotDef:
     if not isinstance(tools, list) or not all(isinstance(t, str) for t in tools):
         raise BotError("allowed_tools debe ser una lista de textos")
 
+    schedule = _opt_str(data, "schedule")
+    if schedule is not None:
+        try:
+            cron.parse(schedule)
+        except cron.CronError as e:
+            raise BotError(f"schedule inválido: {e}") from e
+
     return BotDef(
         name=name,
         path=path,
         repo=repo,
         github=_opt_str(data, "github"),
-        schedule=_opt_str(data, "schedule"),
+        schedule=schedule,
         issues=_opt_str(data, "issues"),
         autonomy=autonomy,
         max_workers=max_workers,

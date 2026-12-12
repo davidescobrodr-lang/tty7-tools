@@ -105,6 +105,12 @@ timeout_hours = 2.5''', "\n  Cuerpo del bot  \n\n")
             with self.assertRaises(BotError, msg=line):
                 botdef.load_bot(p)
 
+    def test_bad_cron(self):
+        for value in ('"* * *"', '"61 * * * *"', '""'):
+            p = self.write("a.md", f'repo = "{self.repo}"\nschedule = {value}')
+            with self.assertRaisesRegex(BotError, "schedule", msg=value):
+                botdef.load_bot(p)
+
     def test_repo_not_git(self):
         plain = self.tmp / "plain"
         plain.mkdir()
