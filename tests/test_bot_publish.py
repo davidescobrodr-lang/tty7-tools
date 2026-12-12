@@ -69,7 +69,7 @@ class FinishTest(unittest.TestCase):
         subprocess.run(self.g + ["commit", "-q", "--allow-empty", "-m", "x"], check=True)
 
     def write(self, **kw):
-        (self.tareas / "resultado.json").write_text(json.dumps(res(base=self.base, **kw)))
+        (self.tareas / "resultado.json").write_text(json.dumps(res(**{"base": self.base, **kw})))
 
     def ext(self, extra=()):
         count = subprocess.run(self.g + ["rev-list", "--count", f"{self.base}..HEAD"],
@@ -161,6 +161,43 @@ class FinishTest(unittest.TestCase):
         self.assertEqual(self.run_["status"], "fallida")
         self.assertEqual(self.run_["publish_tries"], 3)
         self.assertTrue(ext3.notices)
+
+    def test_dirty_is_noted(self):
+        self.commit()
+        self.write(dirty=True)
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="pr", repo=self.tmp), self.run_, ext, "result")
+        com = next(c for c in ext.calls if c[:3] == ["gh", "issue", "comment"])
+        self.assertIn("sin commit", com[com.index("--body") + 1])
+        self.assertIn("sin commit", self.run_["note"])
+
+    def test_worker_base_not_passed_to_git(self):
+        self.commit()
+        (self.tareas / "base").unlink()
+        self.write(base="--all")
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="pr", repo=self.tmp), self.run_, ext, "result")
+        self.assertFalse(any("--all..HEAD" in a for c in ext.calls for a in c))
+        self.assertFalse(any(c[0] == "git" and "rev-list" in c for c in ext.calls))
+        self.assertFalse(any("push" in c for c in ext.calls))
+
+    def test_own_base_file_wins(self):
+        self.commit()
+        self.write(base="deadbeef")
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="pr", repo=self.tmp), self.run_, ext, "result")
+        rl = next(c for c in ext.calls if "rev-list" in c)
+        self.assertEqual(rl[-1], f"{self.base}..HEAD")
+
+    def test_second_finish_is_noop(self):
+        self.commit()
+        self.write()
+        bot = make_bot(autonomy="pr", repo=self.tmp)
+        publish.finish(bot, self.run_, self.ext(), "result")
+        ext2 = self.ext()
+        publish.finish(bot, self.run_, ext2, "result")
+        self.assertEqual(ext2.calls, [])
+        self.assertEqual(ext2.notices, [])
 
     def test_timeout_keeps_pane(self):
         self.commit()

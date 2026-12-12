@@ -1,6 +1,7 @@
 """Cierre de un worker: publicar según la autonomía del bot y limpiar."""
 import json
 import os
+import re
 from pathlib import Path
 
 from tty7bot import state
@@ -9,6 +10,8 @@ from tty7bot.ext import Ext, ExtError
 from tty7bot.issues import github_repo, get_issue
 
 MAX_TRIES = 3
+DIRTY = "hay cambios sin commit que no se publicaron"
+_SHA = re.compile(r"^[0-9a-f]{7,40}$")
 
 
 def plan_steps(bot: BotDef, run: dict, result: dict | None, has_commits: bool) -> list[str]:
@@ -38,12 +41,15 @@ def _read_result(run: dict) -> dict | None:
 
 def _has_commits(run: dict, result: dict | None, ext: Ext) -> bool:
     wt = Path(run["worktree"])
-    base = (result or {}).get("base")
+    base = None
+    try:
+        base = (wt / ".tty7-tareas" / "base").read_text(encoding="utf-8").strip()
+    except OSError:
+        pass
     if not base:
-        try:
-            base = (wt / ".tty7-tareas" / "base").read_text(encoding="utf-8").strip()
-        except OSError:
-            return False
+        base = (result or {}).get("base")
+    if not isinstance(base, str) or not _SHA.match(base):
+        return False
     try:
         out = ext.run(["git", "-C", str(wt), "rev-list", "--count", f"{base}..HEAD"])
         return int(out.strip() or 0) > 0
@@ -85,6 +91,8 @@ def _comment_body(run: dict, result: dict | None, event: str) -> str:
         lines += ["", f"Rama: `{run['branch']}`"]
     elif result.get("outcome") == "succeeded":
         lines += ["", f"Rama local: `{run['branch']}` (no publicada)"]
+    if result.get("dirty"):
+        lines += ["", DIRTY]
     return "\n".join(lines).strip()
 
 
@@ -108,6 +116,8 @@ def _do_step(step: str, bot: BotDef, run: dict, result: dict | None, ext: Ext, e
 
 def finish(bot: BotDef, run: dict, ext: Ext, event: str) -> None:
     """Publica según la autonomía y cierra el worker. El llamador guarda el estado."""
+    if run.get("status") in ("terminada", "fallida"):
+        return
     result = _read_result(run) if event == "result" else None
     if result is not None and result.get("claude_config_dir") != os.path.expanduser("~/.claude-david"):
         state.log(bot.name, f"{run['branch']}: cuenta incorrecta, no se publica")
@@ -142,6 +152,8 @@ def finish(bot: BotDef, run: dict, ext: Ext, event: str) -> None:
     note = str(summary)[:200]
     if (run.get("note") or "").startswith("http"):
         note = f"{run['note']} {note}"
+    if result and result.get("dirty"):
+        note = f"{note} ({DIRTY})"
     run["note"] = note
     _set_status(bot, run, status, ext, note)
     ext.notify(bot.name, f"{_what(run)}: {status}. {str(summary)[:120]}")
