@@ -134,7 +134,7 @@ class FinishTest(unittest.TestCase):
         com = next(c for c in ext.calls if c[:3] == ["gh", "issue", "comment"])
         self.assertIn("https://github.com/o/r/pull/9", com[com.index("--body") + 1])
         self.assertEqual(self.run_["published"], ["push", "pr", "comment"])
-        self.assertIn(["tty7", "worktree", "rm", "bot-b-7", "--repo", str(self.tmp), "--close-panes"], ext.calls)
+        self.assertIn(["tty7", "worktree", "rm", "bot-b-7", "--repo", str(self.tmp), "--close-panes", "--force"], ext.calls)
         self.assertIn(["tty7-trust", "--remove", str(self.wt)], ext.calls)
         sets = [c for c in ext.calls if c[:2] == ["tty7-run", "set"]]
         self.assertEqual(sets[-1][sets[-1].index("--status") + 1], "cerrada")
@@ -192,6 +192,14 @@ class FinishTest(unittest.TestCase):
         com = next(c for c in ext.calls if c[:3] == ["gh", "issue", "comment"])
         self.assertIn("sin commit", com[com.index("--body") + 1])
         self.assertIn("sin commit", self.run_["note"])
+
+    def test_dirty_not_noted_with_comment(self):
+        self.write(dirty=True)
+        ext = self.ext()
+        publish.finish(make_bot(autonomy="comment"), self.run_, ext, "result")
+        com = next(c for c in ext.calls if c[:3] == ["gh", "issue", "comment"])
+        self.assertNotIn("sin commit", com[com.index("--body") + 1])
+        self.assertNotIn("sin commit", self.run_["note"] or "")
 
     def test_worker_base_not_passed_to_git(self):
         self.commit()

@@ -145,7 +145,7 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
                  f"cd {shlex.quote(path)} && {shlex.join(claude_argv(bot))}", "--enter"])
     except (ExtError, OSError) as e:
         state.log(bot.name, f"arranque fallido en {branch}: {e}")
-        cleanup = [["tty7", "worktree", "rm", wt_name, "--repo", repo, "--close-panes", "--json"],
+        cleanup = [["tty7", "worktree", "rm", wt_name, "--repo", repo, "--close-panes", "--force", "--json"],
                    ["tty7-trust", "--remove", path]]
         if info.get("tab"):
             cleanup.append(["tty7", "tab", "close", info["tab"]])

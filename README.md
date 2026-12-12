@@ -100,10 +100,12 @@ Una tarea libre y `--issue N` juntos dan el código `2`. Si el issue `N` tiene u
 
 Un issue que falló queda tomado: el bot comenta el fallo y no lo repite. Para reintentarlo, ejecuta `tty7-bot run <bot> --issue N`. Si el arranque falla, el issue queda tomado como antes.
 
-El bot no arranca un worker si la rama `bot/<bot>/<issue|tarea>` ya existe en el clon local. El bot no borra nada solo. Revisa la rama y bórrala a mano con una de estas opciones:
+Al terminar, el bot borra el worktree con `tty7 worktree rm --force`. Antes de borrar, tty7 guarda una copia en `refs/tty7/trash/<nombre>`, así que nada se pierde. La rama se borra solo si no tiene commits sin integrar. Un worktree vencido (`timeout`) o con la cuenta incorrecta queda abierto para revisarlo.
+
+El bot no arranca un worker si la rama `bot/<bot>/<issue|tarea>` ya existe en el clon local. Revisa la rama y bórrala a mano con una de estas opciones:
 
 ```bash
-tty7 worktree rm bot-<bot>-<N> --repo <repo>   # si el worktree sigue ahí
+tty7 worktree rm bot-<bot>-<N> --repo <repo> --force   # si el worktree sigue ahí
 git -C <repo> branch -D bot/<bot>/<N>          # si solo queda la rama
 ```
 

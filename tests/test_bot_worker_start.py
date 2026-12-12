@@ -130,7 +130,7 @@ class StartTest(unittest.TestCase):
         ext = self.ext(send=ExtError(["tty7", "send"], 1, "boom"))
         with self.assertRaises(ExtError):
             worker.start(self.bot, ext, issue=ISSUE)
-        self.assertTrue(any(c[:3] == ["tty7", "worktree", "rm"] and "--close-panes" in c for c in ext.calls))
+        self.assertTrue(any(c[:3] == ["tty7", "worktree", "rm"] and "--close-panes" in c and "--force" in c for c in ext.calls))
         self.assertIn(["tty7-trust", "--remove", str(self.wt)], ext.calls)
         self.assertIn(["tty7", "tab", "close", "tab-1"], ext.calls)
         self.assertEqual(state.load("deps")["taken"], {})

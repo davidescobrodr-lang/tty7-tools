@@ -92,7 +92,8 @@ def _comment_body(bot: BotDef, run: dict, result: dict | None, event: str) -> st
     elif result.get("outcome") == "succeeded" and bot.autonomy != "comment":
         # Con "comment" la rama se borra al limpiar: no se nombra.
         lines += ["", f"Rama local: `{run['branch']}` (no publicada)"]
-    if result.get("dirty"):
+    if result.get("dirty") and bot.autonomy != "comment":
+        # Con "comment" nunca se publica nada: la nota no aporta.
         lines += ["", DIRTY]
     return "\n".join(lines).strip()
 
@@ -153,7 +154,7 @@ def finish(bot: BotDef, run: dict, ext: Ext, event: str) -> None:
     note = str(summary)[:200]
     if (run.get("note") or "").startswith("http"):
         note = f"{run['note']} {note}"
-    if result and result.get("dirty"):
+    if result and result.get("dirty") and bot.autonomy != "comment":
         note = f"{note} ({DIRTY})"
     run["note"] = note
     _set_status(bot, run, status, ext, note)
@@ -161,7 +162,8 @@ def finish(bot: BotDef, run: dict, ext: Ext, event: str) -> None:
     if event == "timeout":
         return  # el pane queda abierto para inspección
     wt_name = run["branch"].replace("/", "-")
-    cleanup = [["tty7", "worktree", "rm", wt_name, "--repo", str(bot.repo), "--close-panes"],
+    cleanup = [["tty7", "worktree", "rm", wt_name, "--repo", str(bot.repo), "--close-panes",
+                "--force"],  # tty7 guarda antes una copia en refs/tty7/trash/
                ["tty7-trust", "--remove", run["worktree"]]]
     if run.get("tab"):
         # Cerrar el pane deja la pestaña vacía en el workspace de los bots.
