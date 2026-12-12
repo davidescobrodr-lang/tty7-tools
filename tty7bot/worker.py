@@ -1,8 +1,9 @@
 """Workers de los bots: arranque en un worktree de tty7 con claude-david."""
+import json
 import re
 import shlex
 import unicodedata
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from tty7bot import state
@@ -144,3 +145,61 @@ def start(bot: BotDef, ext: Ext, *, issue: dict | None = None, task: str | None 
         data["taken"][str(issue["number"])] = run_id
     state.save(bot.name, data)
     return record
+
+
+def agents_by_pane(ext: Ext) -> dict[int, dict]:
+    """pane_id -> estado del agente. Lanza ExtError si tty7 no responde."""
+    data = ext.json(["tty7", "agents", "--json"])
+    return {int(a["pane_id"]): a.get("state") or {} for a in data.get("agents", [])}
+
+
+def _set_status(bot: BotDef, run: dict, status: str, ext: Ext) -> None:
+    """Cambia run.status y lo refleja en tty7-run. Un fallo solo se registra."""
+    if run.get("status") == status:
+        return
+    run["status"] = status
+    try:
+        ext.run(["tty7-run", "set", run["run_id"], bot.name, "--status", status])
+    except ExtError as e:
+        state.log(bot.name, f"tty7-run set falló ({run['run_id']} {status}): {e}")
+
+
+def _question_id(tareas: Path, agent: dict | None) -> str | None:
+    f = tareas / "pregunta.json"
+    if f.exists():
+        try:
+            qid = json.loads(f.read_text(encoding="utf-8")).get("time")
+        except (OSError, ValueError, AttributeError):
+            qid = None
+        return str(qid) if qid is not None else f"archivo:{f.stat().st_mtime_ns}"
+    if agent is not None and agent.get("status") == "waiting":
+        return f"waiting:{agent.get('activity')}"
+    return None
+
+
+def poll(bot: BotDef, run: dict, agents: dict[int, dict], ext: Ext, now: datetime) -> str:
+    """Mira un worker. Muta `run` sin guardarlo. Devuelve result, question, working, timeout o gone."""
+    tareas = Path(run["worktree"]) / ".tty7-tareas"
+    if (tareas / "resultado.json").exists():
+        return "result"
+    agent = agents.get(int(run["pane"]))
+    qid = _question_id(tareas, agent)
+    if qid is not None:
+        _set_status(bot, run, "pregunta", ext)
+        if qid != run.get("notified_question"):
+            where = f"issue #{run['issue']} — " if run.get("issue") is not None else ""
+            ext.notify(bot.name, f"El worker espera una respuesta — {where}pane %{run['pane']}")
+            run["notified_question"] = qid
+        return "question"
+    if agent is None:
+        return "gone"
+    _set_status(bot, run, "trabajando", ext)
+    sig = [agent.get("status"), agent.get("activity"), agent.get("turns")]
+    if sig != run.get("agent_sig"):
+        run["agent_sig"] = sig
+        run["last_activity"] = now.isoformat(timespec="seconds")
+        return "working"
+    last = datetime.fromisoformat(run["last_activity"])
+    if now - last > timedelta(hours=bot.timeout_hours):
+        return "timeout"
+    return "working"
