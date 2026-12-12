@@ -1,0 +1,18 @@
+#!/usr/bin/env python3
+"""tty7-bot: bots que lanzan workers de Claude Code en tty7.
+
+  tty7-bot ls [--json]
+  tty7-bot show <bot> [--json]
+  tty7-bot run <bot> ["tarea"] [--issue N] [--wait] [--json]
+  tty7-bot tick
+"""
+import os
+import sys
+
+# Se instala como symlink: hay que resolver la ruta real para encontrar tty7bot.
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.realpath(__file__))))
+
+from tty7bot.cli import main  # noqa: E402
+
+if __name__ == "__main__":
+    sys.exit(main())

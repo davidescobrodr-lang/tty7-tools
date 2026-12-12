@@ -1,0 +1,239 @@
+"""Tests de tty7bot.cli y bin/tty7-bot."""
+import contextlib
+import io
+import json
+import os
+import subprocess
+import tempfile
+import unittest
+import unittest.mock
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import helpers
+from bot_fakes import FakeExt
+from tty7bot import cli, state
+from tty7bot.ext import ExtError
+
+TZ = timezone(timedelta(hours=-3))
+T0 = datetime(2026, 1, 5, 10, 0, tzinfo=TZ)
+
+
+def fake_start_factory(counter):
+    def fake_start(bot, ext, *, issue=None, task=None):
+        counter[0] += 1
+        rid = f"r{counter[0]}"
+        rec = {"run_id": rid, "issue": issue["number"] if issue else None, "task": task,
+               "branch": f"bot/{bot.name}/{rid}", "worktree": "/nonexistent/wt", "pane": 40 + counter[0],
+               "status": "trabajando", "started": T0.isoformat(), "last_activity": T0.isoformat(),
+               "agent_sig": None, "notified_question": None, "published": [], "publish_tries": 0,
+               "note": None, "base_branch": "main"}
+        data = state.load(bot.name)
+        data["runs"][rid] = rec
+        if issue:
+            data["taken"][str(issue["number"])] = rid
+        state.save(bot.name, data)
+        return rec
+    return fake_start
+
+
+class CliBase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: subprocess.run(["rm", "-rf", str(self.tmp)]))
+        self.bots = self.tmp / "bots"
+        self.bots.mkdir()
+        self.env = {"TTY7_BOTS_DIR": str(self.bots), "TTY7_BOTS_STATE": str(self.tmp / "state")}
+        p = unittest.mock.patch.dict(os.environ, self.env)
+        p.start()
+        self.addCleanup(p.stop)
+        self.counter = [0]
+        p = unittest.mock.patch.object(cli.worker, "start",
+                                      side_effect=fake_start_factory(self.counter))
+        self.start = p.start()
+        self.addCleanup(p.stop)
+        p = unittest.mock.patch.object(cli, "sleep", lambda s: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def make_bot(self, name, **kw):
+        repo = self.tmp / f"repo-{name}"
+        (repo / ".git").mkdir(parents=True, exist_ok=True)
+        lines = [f'repo = "{repo}"', 'github = "o/r"']
+        for k, v in kw.items():
+            lines.append(f"{k} = {json.dumps(v)}")
+        (self.bots / f"{name}.md").write_text("+++\n" + "\n".join(lines) + "\n+++\ncuerpo\n")
+
+    def call(self, *argv, ext=None, now=T0):
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            code = cli.main(list(argv), ext=ext or FakeExt(), now=lambda: now)
+        return code, out.getvalue(), err.getvalue()
+
+    def tty7_agents(self, panes=()):
+        return ("tty7", "agents"), json.dumps({"agents": [{"pane_id": p, "state": {"status": "working"}} for p in panes]})
+
+    def gh(self, nums):
+        return [
+            (["gh", "issue", "list"], json.dumps([{"number": n, "title": f"t{n}", "body": "", "url": "u"} for n in nums])),
+            (["git", "-C"], ""),
+        ]
+
+    def log_text(self, name):
+        p = Path(self.env["TTY7_BOTS_STATE"]) / f"{name}.log"
+        return p.read_text() if p.exists() else ""
+
+
+class LsShowTest(CliBase):
+    def test_ls_valid_and_invalid(self):
+        self.make_bot("ok", schedule="0 12 * * *")
+        (self.bots / "mal.md").write_text("sin front matter")
+        code, out, _ = self.call("ls")
+        self.assertEqual(code, 0)
+        self.assertIn("ok", out)
+        self.assertIn("INVÁLIDO", out)
+        code, out, _ = self.call("ls", "--json")
+        rows = {r["name"]: r for r in json.loads(out)}
+        self.assertTrue(rows["ok"]["valid"])
+        self.assertFalse(rows["mal"]["valid"])
+        self.assertTrue(rows["ok"]["next_fire"].startswith("2026-01-05T12:00"))
+
+    def test_show(self):
+        self.make_bot("ok")
+        self.call("run", "ok", "haz algo")
+        code, out, _ = self.call("show", "ok")
+        self.assertEqual(code, 0)
+        self.assertIn("r1", out)
+        code, out, _ = self.call("show", "ok", "--json")
+        self.assertEqual(json.loads(out)["runs"][0]["run_id"], "r1")
+        self.assertEqual(self.call("show", "nada")[0], 2)
+
+
+class RunTest(CliBase):
+    def test_free_task_and_capacity(self):
+        self.make_bot("a")
+        code, out, _ = self.call("run", "a", "tarea libre")
+        self.assertEqual((code, out.strip()), (0, "r1"))
+        self.assertIn("r1", state.load("a")["runs"])
+        code, _, err = self.call("run", "a", "otra")
+        self.assertEqual(code, 3)
+        self.assertIn("capacidad", err)
+
+    def test_global_cap(self):
+        for n in "abcde":
+            self.make_bot(n)
+        for n in "abcd":
+            self.assertEqual(self.call("run", n, "x")[0], 0)
+        self.assertEqual(self.call("run", "e", "x")[0], 3)
+
+    def test_unknown_and_invalid(self):
+        (self.bots / "mal.md").write_text("x")
+        self.assertEqual(self.call("run", "nada", "x")[0], 2)
+        self.assertEqual(self.call("run", "mal", "x")[0], 2)
+
+    def test_issue_retakes(self):
+        self.make_bot("a", max_workers=2)
+        data = state.load("a")
+        data["taken"]["7"] = "vieja"
+        state.save("a", data)
+        ext = FakeExt([(["gh", "issue", "view"], json.dumps({"number": 7, "title": "t", "body": "", "url": "u"}))])
+        code, _, _ = self.call("run", "a", "--issue", "7", ext=ext)
+        self.assertEqual(code, 0)
+        self.assertEqual(self.start.call_args.kwargs["issue"]["number"], 7)
+        self.assertEqual(state.load("a")["taken"]["7"], "r1")
+
+    def test_no_issues(self):
+        self.make_bot("a")
+        code, out, _ = self.call("run", "a", ext=FakeExt(self.gh([])))
+        self.assertEqual(code, 0)
+        self.assertIn("no hay issues", out)
+
+    def test_wait_exit_codes(self):
+        for result, expected in (("terminada", 0), ("fallida", 1)):
+            with self.subTest(result):
+                self.make_bot("a")
+                calls = []
+
+                def fake_poll(bot, run, agents, ext, now):
+                    calls.append(1)
+                    return "working" if len(calls) < 3 else "result"
+
+                def fake_finish(bot, run, ext, event):
+                    run["status"] = result
+
+                ext = FakeExt([self.tty7_agents((41,))])
+                with unittest.mock.patch.object(cli.worker, "poll", fake_poll), \
+                        unittest.mock.patch.object(cli.publish, "finish", fake_finish):
+                    code, _, _ = self.call("run", "a", "x", "--wait", ext=ext)
+                self.assertEqual((code, len(calls)), (expected, 3))
+                self.counter[0] = 0
+                subprocess.run(["rm", "-rf", self.env["TTY7_BOTS_STATE"]])
+
+
+class TickTest(CliBase):
+    def test_busy_lock_is_silent(self):
+        self.make_bot("a", schedule="* * * * *")
+        ext = FakeExt([self.tty7_agents()])
+        with state.TickLock(blocking=False):
+            self.assertEqual(self.call("tick", ext=ext)[0], 0)
+        self.assertEqual(ext.calls, [])
+
+    def test_tty7_unreachable(self):
+        self.make_bot("a")
+        self.call("run", "a", "x")
+        ext = FakeExt([(("tty7", "agents"), ExtError(["tty7", "agents"], 1, "caído"))])
+        self.assertEqual(self.call("tick", ext=ext)[0], 0)
+        self.assertIn("tty7 no responde", self.log_text("a"))
+        self.assertEqual(state.load("a")["runs"]["r1"]["status"], "trabajando")
+
+    def test_first_sight_then_fire(self):
+        self.make_bot("a", schedule="0 11 * * *", max_workers=3, issues="label:bot")
+        ext = FakeExt([self.tty7_agents()] + self.gh([1, 2, 3, 4]))
+        self.assertEqual(self.call("tick", ext=ext, now=T0)[0], 0)
+        self.assertEqual(self.start.call_count, 0)
+        self.assertEqual(state.load("a")["last_fire"], T0.isoformat(timespec="seconds"))
+        later = T0 + timedelta(hours=1, minutes=5)
+        with unittest.mock.patch.object(cli.worker, "poll", return_value="working"):
+            self.assertEqual(self.call("tick", ext=ext, now=later)[0], 0)
+        self.assertEqual(self.start.call_count, 3)  # min(max_workers=3, issues=4)
+        self.assertEqual(state.load("a")["last_fire"], later.isoformat(timespec="seconds"))
+
+    def test_one_bot_raising_does_not_stop_others(self):
+        self.make_bot("a")
+        self.make_bot("b")
+        self.call("run", "a", "x")
+        self.call("run", "b", "x")
+        ext = FakeExt([self.tty7_agents((41, 42))])
+
+        def fake_poll(bot, run, agents, ext, now):
+            if bot.name == "a":
+                raise RuntimeError("roto")
+            run["note"] = "visto"
+            return "working"
+
+        with unittest.mock.patch.object(cli.worker, "poll", fake_poll):
+            self.assertEqual(self.call("tick", ext=ext)[0], 0)
+        self.assertIn("roto", self.log_text("a"))
+        self.assertEqual(state.load("b")["runs"]["r2"]["note"], "visto")
+
+    def test_corrupt_state_still_polls_others(self):
+        self.make_bot("a", schedule="* * * * *")
+        self.make_bot("b")
+        self.call("run", "b", "x")
+        (Path(self.env["TTY7_BOTS_STATE"]) / "a.json").write_text("{roto")
+        ext = FakeExt([self.tty7_agents((41,))])
+        with unittest.mock.patch.object(cli.worker, "poll", return_value="working") as poll:
+            self.assertEqual(self.call("tick", ext=ext)[0], 0)
+        self.assertEqual(poll.call_count, 1)
+        self.assertIn("error en el tick", self.log_text("a"))
+
+
+class BinTest(unittest.TestCase):
+    def test_help(self):
+        r = helpers.run("tty7-bot", "--help")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("tick", r.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()
